@@ -536,6 +536,10 @@ bool Scene::IsMeshDefined(const string &meshName) const {
 	return extMeshCache.IsExtMeshDefined(meshName);
 }
 
+bool Scene::IsShapeDefined(const string &shapeName) const {
+	return shapeDefs.IsShapeDefined(shapeName);
+}
+
 void Scene::Parse(PropertiesRPtr props) {
 	//--------------------------------------------------------------------------
 	// Read all textures

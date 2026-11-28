@@ -220,6 +220,7 @@ public:
 	bool IsTextureDefined(const std::string &texName) const;
 	bool IsMaterialDefined(const std::string &matName) const;
 	bool IsMeshDefined(const std::string &meshName) const;
+	bool IsShapeDefined(const std::string &meshName) const;
 
 	void Parse(luxrays::PropertiesRPtr props);
 
@@ -280,11 +281,13 @@ public:
 	auto& GetExtMeshes() { return extMeshCache; }
 	const auto& GetExtMeshes() const { return extMeshCache; }
 
+	luxrays::Spectrum GetColor(const luxrays::Property &prop);
+	TextureConstRef GetTexture(const luxrays::Property &prop) const;
+
 	// Shape handles: one Shape per object, grouping its submeshes and owning
 	// the canonical shared point buffer. Shapes are created automatically by
 	// DefineMesh (from the mesh shape name, defaulting to the mesh name), or
 	// directly with DefineShape(). Shape modifiers take a Shape as input.
-	auto& GetShapes() { return shapeDefs; }
 	const auto& GetShapes() const { return shapeDefs; }
 	std::tuple<luxrays::Shape&, luxrays::ShapeUPtr> DefineShape(luxrays::ShapeUPtr&& shape) {
 		return shapeDefs.DefineShape(std::move(shape));
@@ -367,6 +370,15 @@ protected:
 	friend class boost::serialization::access;
 
 private:
+	// Shape parser helper (implementation detail, not a Scene method). It is
+	// called from Scene::ParseShapes to build shape-modifier Shapes and needs
+	// access to Scene's private internals: the private GetTexture accessor
+	// (used to fetch displacement maps). Declared friend.
+	friend luxrays::ShapeUPtr CreateShapeModifier(
+		Scene &scene, const std::string &shapeName, const luxrays::Properties &props,
+		const std::vector<luxrays::ShapeUPtr> *blockShapes,
+		const std::unordered_map<std::string, std::size_t> *blockIndex);
+
 	CameraUPtr camera;  // The scene owns the camera
 						//
 	ColorSpaceConverters colorSpaceConv;
@@ -381,10 +393,6 @@ private:
 	void ParseObjects(const luxrays::Properties &props);
 	void ParseLights(const luxrays::Properties &props);
 
-	luxrays::Spectrum GetColor(const luxrays::Property &prop);
-	TextureRef GetTexture(const luxrays::Property &prop);
-	TextureConstRef GetTexture(const luxrays::Property &prop) const;
-
 	CameraUPtr CreateCamera(const luxrays::Properties &props);
 	TextureMapping2DUPtr CreateTextureMapping2D (
 		const std::string &prefixName,
@@ -392,21 +400,11 @@ private:
 	);
 
 
+	TextureRef GetTexture(const luxrays::Property &prop);
 	TextureMapping3DUPtr CreateTextureMapping3D(const std::string &prefixName, const luxrays::Properties &props);
 	TextureUPtr CreateTexture(const std::string &texName, const luxrays::Properties &props);
 	VolumeUPtr CreateVolume(const u_int defaultVolID, const std::string &volName, const luxrays::Properties &props);
 	MaterialUPtr CreateMaterial(const u_int defaultMatID, const std::string &matName, const luxrays::Properties &props);
-
-	luxrays::ShapeUPtr CreateShapeModifier(const std::string &shapeName, const luxrays::Properties &props,
-		const std::vector<luxrays::ShapeUPtr> *blockShapes = nullptr,
-		const std::unordered_map<std::string, size_t> *blockIndex = nullptr);
-
-	// Create a data-importing shape (mesh, inlined mesh, strands): it builds a
-	// Shape directly from external data (a PLY file, inlined vertices/faces, a
-	// strands file) and needs no source Shape. It produces a single result
-	// submesh named after the shape.
-	luxrays::ShapeUPtr ParseDataImportingShape(
-		const std::string &shapeName, const luxrays::Properties &props);
 
 	// Register a triangle mesh into its Shape handle (created on demand from
 	// the mesh shape name, defaulting to the mesh name); called by DefineMesh
@@ -416,10 +414,6 @@ private:
 
 	// Create directly in cache, so result is just a reference
 	ImageMapPtr CreateEmissionMap(const std::string &propName, const luxrays::Properties &props);
-
-	// Returns the Shape owning the created inlined mesh
-	luxrays::ShapeUPtr CreateInlinedShape(const std::string &shapeName,
-			const std::string &propName, const luxrays::Properties &props);
 
 	template<class Archive> void save(Archive &ar, const u_int version) const;
 	template<class Archive> void load(Archive &ar, const u_int version);

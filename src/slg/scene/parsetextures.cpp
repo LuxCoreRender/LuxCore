@@ -768,6 +768,11 @@ Spectrum Scene::GetColor(const luxrays::Property &prop) {
 		throw runtime_error("Wrong number of arguments in the color definition with a color space: " + prop.ToString());
 }
 
+TextureConstRef Scene::GetTexture(const luxrays::Property &prop) const {
+	const string &name = prop.GetValuesString();
+	return texDefs.GetTexture(name);
+}
+
 TextureRef Scene::GetTexture(const luxrays::Property &prop) {
 	// The check + implicit definition below mutate texDefs, and this method
 	// is called concurrently from the parallel material creation of

@@ -137,14 +137,23 @@ private:
 	}
 };
 
+// Create a shape from an inlined definition
+luxrays::ShapeUPtr CreateInlinedShape(
+    const std::string &shapeName, const std::string &propName, const Properties &props
+);
+
+
 // Rebuild a submesh into a global-indexed mesh on the Shape (sharing its
 // canonical vertex buffer): local triangles + vertex map, attribute arrays sized
 // countVertices, attribute layers expanded to the canonical point count.
 // Transient working view for shape modifiers. Returns nullptr when the mesh owns
 // its points (no vertex map).
 luxrays::ExtTriangleMeshUPtr MakeGlobalView(
-	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape);
+	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape
+);
 
 }
 
 #endif	/* _LUXRAYS_CORE_SHAPE_H */
+
+// vim: autoindent noexpandtab tabstop=4 shiftwidth=4
