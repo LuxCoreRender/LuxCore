@@ -29,7 +29,7 @@ a transient global-indexed view of such a submesh for shape-level work.
 Shape directly from external data and need no source Shape) from **shape
 modifiers** (which take one or several source Shapes). The modifiers are
 further split into three sub-categories, each with a distinct API
-(`Scene::CreateShapeModifier`):
+(`CreateShapeModifier`, a free parser helper, not a Scene method):
 
 | Sub-category | API | Sources | Result | Examples |
 | --- | --- | --- | --- | --- |
@@ -37,9 +37,10 @@ further split into three sub-categories, each with a distinct API
 | **Group** | `GroupShape` built once and `Refine`d once | several Shapes (multi-source) | one Shape | `group` |
 | **Mesh-level** | per-submesh `createModifier(&submesh)` + `Refine()`, results grouped | one Shape | one Shape (or one per source submesh) | `pointiness`, `subdiv` (adaptive), `subdiv_old`, `harlequin`, `simplify_old`, `simplify`, `islandaov`, `randomtriangleaov`, `edgedetectoraov`, `bevel`, `cameraprojuv` |
 
-Data-importing shapes (`mesh`, `inlinedmesh`, `strands`) are handled by
-`Scene::ParseDataImportingShape` and are **not** modifiers: they need no source
-Shape and produce a single result submesh named after the shape.
+Data-importing shapes (`mesh`, `inlinedmesh`, `strands`) are handled by the
+free helper `ParseDataImportingShape` (not a Scene method) and are **not**
+modifiers: they need no source Shape and produce a single result submesh named
+after the shape.
 
 **Why per-submesh for mesh-level modifiers?** The per-submesh path exists to
 preserve **discontinuities** (see below): mesh-level modifiers operate on each

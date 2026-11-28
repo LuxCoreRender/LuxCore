@@ -1,5 +1,8 @@
 # Project instructions
 
+## Folders
+- The C++ sources are in src and include directories
+
 ## Limits
 - Never use git reset without explicit agreement from user.
 - Never interact with external repos without explicit user agreement
