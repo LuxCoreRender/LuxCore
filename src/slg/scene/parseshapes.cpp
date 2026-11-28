@@ -51,12 +51,11 @@
 #include "slg/shape_modifiers/cameraprojuv.h"
 #include "slg/shape_modifiers/merge_on_distance.h"
 
-using namespace std;
 using namespace luxrays;
 using namespace slg;
 
 void Scene::ParseShapes(const Properties &props) {
-	vector<string> shapeKeys = props.GetAllUniqueSubNames("scene.shapes");
+	std::vector<std::string> shapeKeys = props.GetAllUniqueSubNames("scene.shapes");
 	if (shapeKeys.size() == 0) {
 		// There are not shape definitions
 		return;
@@ -64,33 +63,33 @@ void Scene::ParseShapes(const Properties &props) {
 
 	// Validate the names serially first, so the reported error is the same
 	// as in the serial version
-	const size_t shapeTotal = shapeKeys.size();
-	vector<string> shapeNames(shapeTotal);
-	std::unordered_map<string, size_t> shapeIndex;
-	for (size_t i = 0; i < shapeTotal; ++i) {
+	const std::size_t shapeTotal = shapeKeys.size();
+	std::vector<std::string> shapeNames(shapeTotal);
+	std::unordered_map<std::string, std::size_t> shapeIndex;
+	for (std::size_t i = 0; i < shapeTotal; ++i) {
 		shapeNames[i] = Property::ExtractField(shapeKeys[i], 2);
 		if (shapeNames[i] == "")
-			throw runtime_error("Syntax error in shape definition: " + shapeNames[i]);
+			throw std::runtime_error("Syntax error in shape definition: " + shapeNames[i]);
 		shapeIndex[shapeNames[i]] = i;
 	}
 
 	// A shape may reference as source another shape of this same block.
 	// Record those intra-block dependencies as index lists (the graph is
 	// acyclic: a shape can never be its own ancestor).
-	vector<vector<size_t>> deps(shapeTotal);
-	for (size_t i = 0; i < shapeTotal; ++i) {
-		const string propName = "scene.shapes." + shapeNames[i];
-		const string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<string>();
+	std::vector<std::vector<std::size_t>> deps(shapeTotal);
+	for (std::size_t i = 0; i < shapeTotal; ++i) {
+		const std::string propName = "scene.shapes." + shapeNames[i];
+		const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
 		if (shapeType == "group") {
-			for(const string &subKey: props.GetAllUniqueSubNames(propName, true)) {
-				const string name = props.Get(Property(propName + "." +
-					Property::ExtractField(subKey, 3) + ".shape")("shape")).Get<string>();
+			for(const std::string &subKey: props.GetAllUniqueSubNames(propName, true)) {
+				const std::string name = props.Get(Property(propName + "." +
+					Property::ExtractField(subKey, 3) + ".shape")("shape")).Get<std::string>();
 				const auto it = shapeIndex.find(name);
 				if (it != shapeIndex.end() && it->second != i)
 					deps[i].push_back(it->second);
 			}
 		} else {
-			const string source = props.Get(Property(propName + ".source")("")).Get<string>();
+			const std::string source = props.Get(Property(propName + ".source")("")).Get<std::string>();
 			const auto it = shapeIndex.find(source);
 			if (it != shapeIndex.end() && it->second != i)
 				deps[i].push_back(it->second);
@@ -105,26 +104,26 @@ void Scene::ParseShapes(const Properties &props) {
 	// via texDefMtx, the subdiv envelope cache). The DefineMesh calls stay
 	// serial, in the original key order, so mesh insertion order -- and
 	// therefore mesh indices -- are unchanged.
-	vector<ShapeUPtr> shapes(shapeTotal);
-	vector<std::mutex> shapeMutexes(shapeTotal);
-	std::function<void(size_t)> createShape = [&](size_t i) {
+	std::vector<ShapeUPtr> shapes(shapeTotal);
+	std::vector<std::mutex> shapeMutexes(shapeTotal);
+	std::function<void(std::size_t)> createShape = [&](std::size_t i) {
 		std::lock_guard<std::mutex> lock(shapeMutexes[i]);
 		if (shapes[i])
 			return;
-		for (size_t d: deps[i])
+		for (std::size_t d: deps[i])
 			createShape(d);
 		shapes[i] = CreateShapeModifier(shapeNames[i], props, &shapes, &shapeIndex);
 	};
-	tbb::parallel_for(tbb::blocked_range<size_t>(0, shapeTotal),
-		[&](const tbb::blocked_range<size_t> &r) {
-			for (size_t i = r.begin(); i < r.end(); ++i)
+	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, shapeTotal),
+		[&](const tbb::blocked_range<std::size_t> &r) {
+			for (std::size_t i = r.begin(); i < r.end(); ++i)
 				createShape(i);
 		});
 
 	const double startTime = WallClockTime();
 	double lastPrint = startTime;
 	u_int shapeCount = 0;
-	for (size_t i = 0; i < shapeTotal; ++i) {
+	for (std::size_t i = 0; i < shapeTotal; ++i) {
 		// Define the result submesh meshes (serial, in the original key
 		// order, so mesh indices are unchanged), then the result shape
 		ShapeUPtr &shape = shapes[i];
@@ -146,14 +145,14 @@ void Scene::ParseShapes(const Properties &props) {
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
-ShapeUPtr Scene::CreateInlinedMesh(const string &shapeName, const string &propName, const Properties &props) {
+ShapeUPtr Scene::CreateInlinedMesh(const std::string &shapeName, const std::string &propName, const Properties &props) {
 	// The mesh definition is in-lined
 	u_int pointsSize;
 	VertexBuffer points;
 	if (props.IsDefined(propName + ".vertices")) {
 		Property prop = props.Get(propName + ".vertices");
 		if ((prop.GetSize() == 0) || (prop.GetSize() % 3 != 0))
-			throw runtime_error("Wrong shape vertex list length: " + shapeName);
+			throw std::runtime_error("Wrong shape vertex list length: " + shapeName);
 
 		pointsSize = prop.GetSize() / 3;
 		points.Allocate(pointsSize);
@@ -162,30 +161,30 @@ ShapeUPtr Scene::CreateInlinedMesh(const string &shapeName, const string &propNa
 			points[i] = Point(prop.Get<double>(index), prop.Get<double>(index + 1), prop.Get<double>(index + 2));
 		}
 	} else
-		throw runtime_error("Missing shape vertex list: " + shapeName);
+		throw std::runtime_error("Missing shape vertex list: " + shapeName);
 
 	u_int trisSize;
 	TriangleBuffer tris;
 	if (props.IsDefined(propName + ".faces")) {
 		Property prop = props.Get(propName + ".faces");
 		if ((prop.GetSize() == 0) || (prop.GetSize() % 3 != 0))
-			throw runtime_error("Wrong shape face list length: " + shapeName);
+			throw std::runtime_error("Wrong shape face list length: " + shapeName);
 
 		trisSize = prop.GetSize() / 3;
 		tris.Allocate(trisSize);
-		for (size_t i = 0; i < trisSize; ++i) {
-			const size_t index = i * 3;
+		for (std::size_t i = 0; i < trisSize; ++i) {
+			const std::size_t index = i * 3;
 			tris[i] = Triangle(prop.Get<u_int>(index), prop.Get<u_int>(index + 1), prop.Get<u_int>(index + 2));
 		}
 	} else {
-		throw runtime_error("Missing shape face list: " + shapeName);
+		throw std::runtime_error("Missing shape face list: " + shapeName);
 	}
 
 	NormalBuffer normals;
 	if (props.IsDefined(propName + ".normals")) {
 		Property prop = props.Get(propName + ".normals");
 		if ((prop.GetSize() == 0) || (prop.GetSize() / 3 != pointsSize))
-			throw runtime_error("Wrong shape normal list length: " + shapeName);
+			throw std::runtime_error("Wrong shape normal list length: " + shapeName);
 
 		normals.Allocate(pointsSize);
 		for (auto i = 0; i < pointsSize; ++i) {
@@ -198,7 +197,7 @@ ShapeUPtr Scene::CreateInlinedMesh(const string &shapeName, const string &propNa
 	if (props.IsDefined(propName + ".uvs")) {
 		Property prop = props.Get(propName + ".uvs");
 		if ((prop.GetSize() == 0) || (prop.GetSize() / 2 != pointsSize))
-			throw runtime_error("Wrong shape uv list length: " + shapeName);
+			throw std::runtime_error("Wrong shape uv list length: " + shapeName);
 
 		uvs = std::make_shared<UV[]>(pointsSize);
 		for (u_int i = 0; i < pointsSize; ++i) {
@@ -216,12 +215,12 @@ ShapeUPtr Scene::CreateInlinedMesh(const string &shapeName, const string &propNa
 }
 
 ShapeUPtr Scene::CreateShapeModifier(
-	const string &shapeName,
+	const std::string &shapeName,
 	const Properties &props,
 	const std::vector<ShapeUPtr> *blockShapes,
-	const std::unordered_map<std::string, size_t> *blockIndex
+	const std::unordered_map<std::string, std::size_t> *blockIndex
 ) {
-	const string propName = "scene.shapes." + shapeName;
+	const std::string propName = "scene.shapes." + shapeName;
 
 	// The source of a shape modifier is a Shape (a group of submeshes), not
 	// a submesh. Source shapes of the same ParseShapes block being created
@@ -229,19 +228,19 @@ ShapeUPtr Scene::CreateShapeModifier(
 	// ones); the rest come from the shape cache
 	// A source name may also be a mesh name (e.g. old scene files): resolve
 	// it through the mesh's shape name
-	auto resolveSourceShapeName = [&](const string &name) -> string {
+	auto resolveSourceShapeName = [&](const std::string &name) -> std::string {
 		if (shapeDefs.IsShapeDefined(name))
 			return name;
 		if (extMeshCache.IsExtMeshDefined(name)) {
 			const auto &mesh = extMeshCache.GetExtMesh(name);
-			const string &meshShapeName =
+			const std::string &meshShapeName =
 				mesh.GetShapeName().empty() ? name : mesh.GetShapeName();
 			if (shapeDefs.IsShapeDefined(meshShapeName))
 				return meshShapeName;
 		}
 		return name;
 	};
-	auto isSourceShapeDefined = [&](const string &name) {
+	auto isSourceShapeDefined = [&](const std::string &name) {
 		if (blockIndex) {
 			const auto it = blockIndex->find(name);
 			if (it != blockIndex->end())
@@ -249,7 +248,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		}
 		return shapeDefs.IsShapeDefined(resolveSourceShapeName(name));
 	};
-	auto getSourceShape = [&](const string &name) -> Shape& {
+	auto getSourceShape = [&](const std::string &name) -> Shape& {
 		if (blockIndex) {
 			const auto it = blockIndex->find(name);
 			if (it != blockIndex->end() && (*blockShapes)[it->second])
@@ -259,8 +258,8 @@ ShapeUPtr Scene::CreateShapeModifier(
 	};
 
 	// Get the shape type
-	const string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<string>();
-	const string sourceName = props.Get(Property(propName + ".source")("")).Get<string>();
+	const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
+	const std::string sourceName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 
 	// Vertex-level modifiers (displacement, merge on distance) are applied
 	// ONCE on the source shape, on its common point buffer: all the result
@@ -268,20 +267,20 @@ ShapeUPtr Scene::CreateShapeModifier(
 	// welded (watertight)
 	if (shapeType == "displacement") {
 		if (!isSourceShapeDefined(sourceName))
-			throw runtime_error("Unknown shape name in a displacement shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a displacement shape: " + shapeName);
 
 		auto& tex = GetTexture(props.Get(Property(propName + ".map")(0.f)));
 
 		DisplacementShape::Params params;
 
-		const string vectorSpaceStr =
-			props.Get(Property(propName + ".map.type")("height")).Get<string>();
+		const std::string vectorSpaceStr =
+			props.Get(Property(propName + ".map.type")("height")).Get<std::string>();
 		if (vectorSpaceStr == "height")
 			params.mapType = DisplacementShape::HIGHT_DISPLACEMENT;
 		else if (vectorSpaceStr == "vector")
 			params.mapType = DisplacementShape::VECTOR_DISPLACEMENT;
 		else
-			throw runtime_error("Unknown map type in displacement shape: " + shapeName);
+			throw std::runtime_error("Unknown map type in displacement shape: " + shapeName);
 
 		// Blender standard: R is an offset along
 		// the tangent, G along the normal and B along the bitangent.
@@ -291,7 +290,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		const Property defaultPropChannels = Property(propName + ".map.channels")(2u, 0u, 1u);
 		const Property propChannels = props.Get(defaultPropChannels);
 		if (propChannels.GetSize() != 3)
-			throw runtime_error("Wrong number of map channel indices in a displacement shape: " + shapeName);
+			throw std::runtime_error("Wrong number of map channel indices in a displacement shape: " + shapeName);
 		params.mapChannels[0] = Min(propChannels.Get<u_int>(0), 2u);
 		params.mapChannels[1] = Min(propChannels.Get<u_int>(1), 2u);
 		params.mapChannels[2] = Min(propChannels.Get<u_int>(2), 2u);
@@ -311,7 +310,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	if (shapeType == "mergeondistance") {
 		if (!isSourceShapeDefined(sourceName))
-			throw runtime_error(
+			throw std::runtime_error(
 				"Unknown source shape name '" + sourceName + "'"
 				+ "in mergeondistance shape '" + shapeName + "'"
 			);
@@ -334,12 +333,12 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	if (shapeType == "tessellate") {
 
-		const string sourceName = props.Get(
+		const std::string sourceName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 
 		if (!isSourceShapeDefined(sourceName))
-			throw runtime_error("Unknown shape name in a tessellate shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a tessellate shape: " + shapeName);
 
 		// rate is an exponent: each edge is split into N = 2^rate segments
 		// (default rate = 2, i.e. N = 4)
@@ -372,15 +371,15 @@ ShapeUPtr Scene::CreateShapeModifier(
 			// source Shape), then the result is split back per source submesh
 			// (or per material slot when matslot is set).
 			if (!isSourceShapeDefined(sourceName))
-				throw runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
+				throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
 
 			const float sharpnessThresholdRadians = props.Get(
 				Property(propName + ".sharpnessthreshold")(0.512)).Get<double>();
 			const float creaseWeight = props.Get(
 				Property(propName + ".creaseweight")(10.0)).Get<double>();
 
-			const string creasesProp = props.Get(
-				Property(propName + ".creases")("computed")).Get<string>();
+			const std::string creasesProp = props.Get(
+				Property(propName + ".creases")("computed")).Get<std::string>();
 			SubdivCreaseMode creaseMode;
 			if (creasesProp == "none")
 				creaseMode = SubdivCreaseMode::NONE;
@@ -389,7 +388,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 			else if (creasesProp == "computed")
 				creaseMode = SubdivCreaseMode::COMPUTED;
 			else
-				throw runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
+				throw std::runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
 
 			const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
 
@@ -414,7 +413,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 	if (shapeType == "mesh") {
 
 		const auto meshFileName = SLG_FileNameResolver.ResolveFile(
-			props.Get(Property(propName + ".ply")("")).Get<string>()
+			props.Get(Property(propName + ".ply")("")).Get<std::string>()
 		);
 
 		auto meshShape = std::make_unique<MeshShape>(meshFileName);
@@ -453,19 +452,19 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	} else if (shapeType == "pointiness") {
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a pointiness shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a pointiness shape: " + shapeName);
 
 		const u_int aovIndex = props.Get(
 			Property(propName + ".aovindex")(NULL_INDEX)
 		).Get<u_int>();
 
 		if ((aovIndex != NULL_INDEX) && (aovIndex >= EXTMESH_MAX_DATA_COUNT))
-			throw runtime_error(
+			throw std::runtime_error(
 				"Pointiness aov index must be less than: "
 				+ ToString(EXTMESH_MAX_DATA_COUNT)
 			);
@@ -478,16 +477,16 @@ ShapeUPtr Scene::CreateShapeModifier(
 	} else if (shapeType == "strands") {
 
 		const auto fileName = SLG_FileNameResolver.ResolveFile(
-			props.Get(Property(propName + ".file")("strands.hair")).Get<string>()
+			props.Get(Property(propName + ".file")("strands.hair")).Get<std::string>()
 		);
 
 		// For compatibility with the past
-		string tessellationTypeStr = props.Get(
+		std::string tessellationTypeStr = props.Get(
 			Property(propName + ".tesselation.type")("ribbon")
-		).Get<string>();
+		).Get<std::string>();
 		tessellationTypeStr = props.Get(
 			Property(propName + ".tessellation.type")(tessellationTypeStr)
-		).Get<string>();
+		).Get<std::string>();
 
 		StrendsShape::TessellationType tessellationType;
 		if (tessellationTypeStr == "ribbon")
@@ -499,7 +498,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		else if (tessellationTypeStr == "solidadaptive")
 			tessellationType = StrendsShape::TESSEL_SOLID_ADAPTIVE;
 		else
-			throw runtime_error("Tessellation type unknown: " + tessellationTypeStr);
+			throw std::runtime_error("Tessellation type unknown: " + tessellationTypeStr);
 
 		// For compatibility with the past
 		u_int adaptiveMaxDepth = Max(
@@ -535,7 +534,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		luxrays::cyHairFile strandsFile;
 		const int strandsCount = strandsFile.LoadFromFile(fileName.c_str());
 		if (strandsCount <= 0)
-			throw runtime_error("Unable to read strands file: " + fileName);
+			throw std::runtime_error("Unable to read strands file: " + fileName);
 
 		shape = std::make_unique<StrendsShape>(
 			*this,
@@ -547,7 +546,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	} else if (shapeType == "group") {
 
-		std::vector<string> shapeNamesKeys = props.GetAllUniqueSubNames(propName, true);
+		std::vector<std::string> shapeNamesKeys = props.GetAllUniqueSubNames(propName, true);
 		if (shapeNamesKeys.size() > 0) {
 			std::vector<GroupShape::MeshRefWrapper> meshes;
 			std::vector<Transform> trans;
@@ -555,7 +554,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 				// Extract the index
 				const auto shapeNamesNumberStr = Property::ExtractField(shapeNamesKey, 3);
 				if (shapeNamesNumberStr == "")
-					throw runtime_error(
+					throw std::runtime_error(
 						"Syntax error in group shape definition: " + shapeName
 					);
 
@@ -563,9 +562,9 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 				const auto name = props.Get(
 					Property(prefix + ".shape")("shape")
-				).Get<string>();
+				).Get<std::string>();
 				if (!isSourceShapeDefined(name))
-					throw runtime_error(
+					throw std::runtime_error(
 						"Unknown shape name in a group shape " + shapeName + ": " + name
 					);
 
@@ -584,17 +583,17 @@ ShapeUPtr Scene::CreateShapeModifier(
 			shape = std::make_unique<GroupShape>(meshes, trans);
 
 		} else {
-			throw runtime_error("A shape group can not be empty: " + shapeName);
+			throw std::runtime_error("A shape group can not be empty: " + shapeName);
 		}
 
 	} else if (shapeType == "subdiv") {
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
 
 		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
 		const float maxEdgeScreenSize = Max(
@@ -604,7 +603,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		const float sharpnessThresholdRadians = props.Get(Property(propName + ".sharpnessthreshold")(0.512)).Get<double>();
 		const float creaseWeight = props.Get(Property(propName + ".creaseweight")(10.0)).Get<double>();
 
-		const string creasesProp = props.Get(Property(propName + ".creases")("computed")).Get<string>();
+		const std::string creasesProp = props.Get(Property(propName + ".creases")("computed")).Get<std::string>();
 		SubdivCreaseMode creaseMode;
 		if (creasesProp == "none")
 			creaseMode = SubdivCreaseMode::NONE;
@@ -613,7 +612,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 		else if (creasesProp == "computed")
 			creaseMode = SubdivCreaseMode::COMPUTED;
 		else
-			throw runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
+			throw std::runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
 
 		// Material slot this shape serves when subdividing a multi-material
 		// envelope (set by BlendLuxCore; -1 = keep all faces)
@@ -633,12 +632,12 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	} else if (shapeType == "subdiv_old") {
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a subdiv_old shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a subdiv_old shape: " + shapeName);
 
 		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
 
@@ -649,11 +648,11 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	} else if (shapeType == "harlequin") {
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error(
+			throw std::runtime_error(
 				"Unknown shape name in a harlequin shape: " + shapeName
 			);
 
@@ -664,11 +663,11 @@ ShapeUPtr Scene::CreateShapeModifier(
 	} else if (shapeType == "simplify_old") {
 		SDL_LOG("WARNING: the simplify_old shape type is deprecated, use simplify instead (shape: " << shapeName << ")");
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error(
+			throw std::runtime_error(
 				"Unknown shape name in a simplify_old shape: " + shapeName
 			);
 
@@ -693,11 +692,11 @@ ShapeUPtr Scene::CreateShapeModifier(
 		);
 
 	} else if (shapeType == "simplify") {
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error(
+			throw std::runtime_error(
 				"Unknown shape name in a simplify shape: " + shapeName
 			);
 
@@ -723,19 +722,19 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	} else if (shapeType == "islandaov") {
 
-		const string sourceMeshName = props.Get(
+		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
-		).Get<string>();
+		).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a islandaov shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a islandaov shape: " + shapeName);
 
 		const u_int dataIndex = Clamp(props.Get(Property(propName + ".dataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 		
 		shape = std::make_unique<IslandAOVShape>(*srcMesh, dataIndex);
 	} else if (shapeType == "randomtriangleaov") {
-		const string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<string>();
+		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a randomtriangleaov shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a randomtriangleaov shape: " + shapeName);
 
 		const u_int srcDataIndex = Clamp(props.Get(Property(propName + ".srcdataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 		const u_int dstDataIndex = Clamp(props.Get(Property(propName + ".dstdataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
@@ -743,43 +742,43 @@ ShapeUPtr Scene::CreateShapeModifier(
 		shape = std::make_unique<RandomTriangleAOVShape>(*srcMesh,
 				srcDataIndex, dstDataIndex);
 	} else if (shapeType == "edgedetectoraov") {
-		const string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<string>();
+		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a edgedetectoraov shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a edgedetectoraov shape: " + shapeName);
 
 		const u_int aovIndex0 = props.Get(Property(propName + ".aovindex0")(0)).Get<u_int>();
 		if (aovIndex0 >= EXTMESH_MAX_DATA_COUNT)
-			throw runtime_error("Edgedetectoraov aov index 0 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
+			throw std::runtime_error("Edgedetectoraov aov index 0 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
 
 		const u_int aovIndex1 = props.Get(Property(propName + ".aovindex1")(1)).Get<u_int>();
 		if (aovIndex1 >= EXTMESH_MAX_DATA_COUNT)
-			throw runtime_error("Edgedetectoraov aov index 1 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
+			throw std::runtime_error("Edgedetectoraov aov index 1 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
 
 		const u_int aovIndex2 = props.Get(Property(propName + ".aovindex2")(2)).Get<u_int>();
 		if (aovIndex2 >= EXTMESH_MAX_DATA_COUNT)
-			throw runtime_error("Edgedetectoraov aov index 2 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
+			throw std::runtime_error("Edgedetectoraov aov index 2 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
 
 		shape = std::make_unique<EdgeDetectorAOVShape>(*srcMesh,
 				aovIndex0, aovIndex1, aovIndex2);
 	} else if (shapeType == "bevel") {
-		const string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<string>();
+		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a bevel shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a bevel shape: " + shapeName);
 
 		const float geometryBevel = props.Get(Property(propName + ".bevel.radius")(0.f)).Get<double>();
 
 		shape = std::make_unique<BevelShape>(*srcMesh, geometryBevel);
 	} else if (shapeType == "cameraprojuv") {
-		const string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<string>();
+		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 		if (!isSourceShapeDefined(sourceMeshName))
-			throw runtime_error("Unknown shape name in a cameraprojuv shape: " + shapeName);
+			throw std::runtime_error("Unknown shape name in a cameraprojuv shape: " + shapeName);
 
 		const u_int uvIndex = Clamp(props.Get(Property(propName + ".uvindex")(0)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 
 		shape = std::make_unique<CameraProjUVShape>(*srcMesh, uvIndex);
 	} else
 
-		throw runtime_error("Unknown shape type: " + shapeType);
+		throw std::runtime_error("Unknown shape type: " + shapeType);
 
 	return shape;
 	};
@@ -799,7 +798,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 
 	// Sourced mesh-level types: apply per submesh of the source shape
 	if (!isSourceShapeDefined(sourceName))
-		throw runtime_error("Unknown shape name in a " + shapeType + " shape: " + shapeName);
+		throw std::runtime_error("Unknown shape name in a " + shapeType + " shape: " + shapeName);
 	Shape &srcShape = getSourceShape(sourceName);
 	const bool single = srcShape.GetSubmeshCount() == 1;
 	ShapeUPtr result;
