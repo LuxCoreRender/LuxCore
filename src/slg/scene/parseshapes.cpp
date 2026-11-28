@@ -122,7 +122,17 @@ void Scene::ParseShapes(const Properties &props) {
 			return;
 		for (std::size_t d: deps[i])
 			createShape(d);
-		shapes[i] = CreateShapeModifier(shapeNames[i], props, &shapes, &shapeIndex);
+		// Data-importing shapes (mesh, inlined mesh, strands) build a Shape
+		// directly from external data and need no source Shape: they are
+		// routed to ParseDataImportingShape. Everything else is a shape
+		// modifier, handled by CreateShapeModifier.
+		const std::string shapeType = props.Get(
+			Property("scene.shapes." + shapeNames[i] + ".type")("mesh")
+		).Get<std::string>();
+		if (shapeType == "mesh" || shapeType == "inlinedmesh" || shapeType == "strands")
+			shapes[i] = ParseDataImportingShape(shapeNames[i], props);
+		else
+			shapes[i] = CreateShapeModifier(shapeNames[i], props, &shapes, &shapeIndex);
 	};
 	// Main loop on shapes
 	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, shapeTotal),
@@ -369,9 +379,8 @@ ShapeUPtr Scene::CreateShapeModifier(
 ) {
 	const std::string propName = "scene.shapes." + shapeName;
 
-	// Shape modifiers (as opposed to data-importing shapes, handled by
-	// ParseDataImportingShape) take one or several source Shapes. They are
-	// organized into three sub-categories, each with a distinct API:
+	// Shape modifiers take one or several source Shapes. They are organized
+	// into three sub-categories, each with a distinct API:
 	//   * Vertex-level (ApplyToShape): operate ONCE on the source Shape's
 	//     common point buffer (displacement, merge on distance, tessellate,
 	//     subdiv uniform). Implemented as static XShape::ApplyToShape.
@@ -421,13 +430,6 @@ ShapeUPtr Scene::CreateShapeModifier(
 	// Get the shape type
 	const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
 	const std::string sourceName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-
-	// Data-importing shapes (mesh, inlined mesh, strands) build a Shape directly
-	// from external data (a PLY file, inlined vertices/faces, a strands file)
-	// and need no source Shape: they are handled by ParseDataImportingShape,
-	// which produces a single result submesh named after the shape
-	if (shapeType == "mesh" || shapeType == "inlinedmesh" || shapeType == "strands")
-		return ParseDataImportingShape(shapeName, props);
 
 	// === Vertex-level modifiers (ApplyToShape) ===
 	//
