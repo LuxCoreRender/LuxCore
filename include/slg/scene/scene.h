@@ -411,7 +411,7 @@ private:
 	ImageMapPtr CreateEmissionMap(const std::string &propName, const luxrays::Properties &props);
 
 	// Returns the Shape owning the created inlined mesh
-	luxrays::ShapeUPtr CreateInlinedMesh(const std::string &shapeName,
+	luxrays::ShapeUPtr CreateInlinedShape(const std::string &shapeName,
 			const std::string &propName, const luxrays::Properties &props);
 
 	template<class Archive> void save(Archive &ar, const u_int version) const;

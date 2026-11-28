@@ -202,7 +202,7 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 
 		if (!extMeshCache.IsExtMeshDefined(shapeName)) {
 			// It is a mesh to define
-			auto shape = CreateInlinedMesh(shapeName, propName, props);
+			auto shape = CreateInlinedShape(shapeName, propName, props);
 			auto meshes = shape->ReleaseOwnedMeshes();
 			auto &mesh = *meshes[0];
 			mesh.SetName(shapeName);
