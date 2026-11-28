@@ -401,6 +401,13 @@ private:
 		const std::vector<luxrays::ShapeUPtr> *blockShapes = nullptr,
 		const std::unordered_map<std::string, size_t> *blockIndex = nullptr);
 
+	// Create a data-importing shape (mesh, inlined mesh, strands): it builds a
+	// Shape directly from external data (a PLY file, inlined vertices/faces, a
+	// strands file) and needs no source Shape. It produces a single result
+	// submesh named after the shape.
+	luxrays::ShapeUPtr ParseDataImportingShape(
+		const std::string &shapeName, const luxrays::Properties &props);
+
 	// Register a triangle mesh into its Shape handle (created on demand from
 	// the mesh shape name, defaulting to the mesh name); called by DefineMesh
 	void RegisterMeshShape(luxrays::ExtTriangleMesh &mesh);

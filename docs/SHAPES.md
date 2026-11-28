@@ -25,9 +25,28 @@ a transient global-indexed view of such a submesh for shape-level work.
 `slg::ShapeModifier`) transform a whole Shape — e.g. subdivision
 (`subdiv.h`), tessellation (`tessellate*.h`), displacement
 (`displacement.h`), merge-on-distance, simplify, pointiness, AOV shapes...
-They run **once on the source shape's common point buffer** and the result is
-split back per submesh, so vertex-level modifiers (displacement, merge) stay
-welded and shared edges do not crack.
+`Scene::ParseShapes` distinguishes **data-importing shapes** (which build a
+Shape directly from external data and need no source Shape) from **shape
+modifiers** (which take one or several source Shapes). The modifiers are
+further split into three sub-categories, each with a distinct API
+(`Scene::CreateShapeModifier`):
+
+| Sub-category | API | Sources | Result | Examples |
+| --- | --- | --- | --- | --- |
+| **Vertex-level** | static `XShape::ApplyToShape(srcShape, …)`, run **once** on the whole source Shape | one Shape | one Shape | `displacement`, `mergeondistance`, `tessellate`, `subdiv` (uniform, `maxedgescreensize <= 0`) |
+| **Group** | `GroupShape` built once and `Refine`d once | several Shapes (multi-source) | one Shape | `group` |
+| **Mesh-level** | per-submesh `createModifier(&submesh)` + `Refine()`, results grouped | one Shape | one Shape (or one per source submesh) | `pointiness`, `subdiv` (adaptive), `subdiv_old`, `harlequin`, `simplify_old`, `simplify`, `islandaov`, `randomtriangleaov`, `edgedetectoraov`, `bevel`, `cameraprojuv` |
+
+Data-importing shapes (`mesh`, `inlinedmesh`, `strands`) are handled by
+`Scene::ParseDataImportingShape` and are **not** modifiers: they need no source
+Shape and produce a single result submesh named after the shape.
+
+**Why per-submesh for mesh-level modifiers?** The per-submesh path exists to
+preserve **discontinuities** (see below): mesh-level modifiers operate on each
+submesh separately, so normals/UVs/colors/AOVs stay consistent within a
+submesh and are never blended across a discontinuity. The vertex-level path is
+the exception: it operates on the shared canonical buffer once and is only
+well-defined where the surface is continuous.
 
 ## Rationale: discontinuity handling
 
@@ -36,6 +55,9 @@ continuous. UV seams, hard edges, material boundaries and creases are
 **discontinuities**: across them, vertex data (normals, UVs, colors, AOVs) must
 not be interpolated or merged. That is why the exporter splits a mesh into
 submeshes at discontinuities (varying-data islands) instead of exporting one
-big mesh, and why vertex-level shape modifiers operate on the shared canonical
-buffer per shape while resplitting per submesh: discontinuous attributes are
-carried per submesh and never blended across a seam.
+big mesh, and why mesh-level modifiers operate **per submesh**: the modifier is
+built once per submesh and `Refine`d independently, so discontinuous attributes
+(normals, UVs, colors, AOVs) stay consistent within a submesh and are never
+blended across a seam. Vertex-level modifiers are the exception: they operate
+on the shared canonical buffer once (via `ApplyToShape`) and are only
+well-defined where the surface is continuous.

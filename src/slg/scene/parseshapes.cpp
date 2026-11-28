@@ -54,6 +54,8 @@
 using namespace luxrays;
 using namespace slg;
 
+// Entry point
+//
 // Inherited from the original design, the Scene Description Language makes
 // no distinction between genuine shapes (inlined mesh, strands, group),
 // which provide the geometry, and shape modifiers (subdiv, simplify, ...),
@@ -102,6 +104,8 @@ void Scene::ParseShapes(const Properties &props) {
 		}
 	}
 
+	// Core treatment
+	//
 	// Create the shapes in parallel with TBB: this is the expensive part
 	// (PLY loading, pointiness, subdivision, simplify...). Intra-block
 	// sources are created recursively first, memoized per shape. Everything
@@ -120,6 +124,7 @@ void Scene::ParseShapes(const Properties &props) {
 			createShape(d);
 		shapes[i] = CreateShapeModifier(shapeNames[i], props, &shapes, &shapeIndex);
 	};
+	// Main loop on shapes
 	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, shapeTotal),
 		[&](const tbb::blocked_range<std::size_t> &r) {
 			for (std::size_t i = r.begin(); i < r.end(); ++i)
@@ -220,6 +225,142 @@ ShapeUPtr Scene::CreateInlinedShape(const std::string &shapeName, const std::str
 	return shape;
 }
 
+// Data-importing shapes: they build a Shape directly from external data (a
+// PLY file, inlined vertices/faces, a strands file) and need no source Shape.
+// Unlike the modifiers, they are applied ONCE and produce a single result
+// submesh named after the shape. The mesh-level ShapeModifiers (MeshShape,
+// StrandsShape) build their mesh into their own 'shape'/'mesh' members and
+// ShapeModifier::Refine() wraps it into the returned Shape.
+ShapeUPtr Scene::ParseDataImportingShape(
+	const std::string &shapeName,
+	const Properties &props
+) {
+	const std::string propName = "scene.shapes." + shapeName;
+	const std::string shapeType =
+		props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
+
+	ShapeModifierUPtr shape;
+
+	if (shapeType == "mesh") {
+
+		auto meshShape = std::make_unique<MeshShape>(
+			SLG_FileNameResolver.ResolveFile(
+				props.Get(Property(propName + ".ply")("")).Get<std::string>())
+		);
+
+		if (props.IsDefined(propName + ".transformation")) {
+			// Apply the transformation
+			const Matrix4x4 mat = props.Get(Property(propName +
+					".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			meshShape->ApplyTransform(Transform(mat));
+		} else {
+			const Matrix4x4 mat = props.Get(Property(propName +
+				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			meshShape->SetLocal2World(Transform(mat));
+		}
+
+		shape = std::move(meshShape);
+
+	} else if (shapeType == "inlinedmesh") {
+
+		auto meshShape = std::make_unique<MeshShape>(
+			CreateInlinedShape(shapeName, propName, props)
+		);
+
+		if (props.IsDefined(propName + ".transformation")) {
+			// Apply the transformation
+			const Matrix4x4 mat = props.Get(Property(propName +
+					".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			meshShape->ApplyTransform(Transform(mat));
+		} else {
+			const Matrix4x4 mat = props.Get(Property(propName +
+				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			meshShape->SetLocal2World(Transform(mat));
+		}
+
+		shape = std::move(meshShape);
+
+	} else if (shapeType == "strands") {
+
+		const auto fileName = SLG_FileNameResolver.ResolveFile(
+			props.Get(Property(propName + ".file")("strands.hair")).Get<std::string>()
+		);
+
+		// For compatibility with the past
+		std::string tessellationTypeStr = props.Get(
+			Property(propName + ".tesselation.type")("ribbon")
+		).Get<std::string>();
+		tessellationTypeStr = props.Get(
+			Property(propName + ".tessellation.type")(tessellationTypeStr)
+		).Get<std::string>();
+
+		StrendsShape::TessellationType tessellationType;
+		if (tessellationTypeStr == "ribbon")
+			tessellationType = StrendsShape::TESSEL_RIBBON;
+		else if (tessellationTypeStr == "ribbonadaptive")
+			tessellationType = StrendsShape::TESSEL_RIBBON_ADAPTIVE;
+		else if (tessellationTypeStr == "solid")
+			tessellationType = StrendsShape::TESSEL_SOLID;
+		else if (tessellationTypeStr == "solidadaptive")
+			tessellationType = StrendsShape::TESSEL_SOLID_ADAPTIVE;
+		else
+			throw std::runtime_error("Tessellation type unknown: " + tessellationTypeStr);
+
+		// For compatibility with the past
+		u_int adaptiveMaxDepth = Max(
+			0,
+			props.Get(
+				Property(propName + ".tesselation.adaptive.maxdepth")(8)
+			).Get<int>()
+		);
+		adaptiveMaxDepth = Max(
+			0,
+			props.Get(
+				Property(propName + ".tessellation.adaptive.maxdepth")(adaptiveMaxDepth)
+			).Get<int>()
+		);
+		// For compatibility with the past
+		float adaptiveError = props.Get(Property(propName + ".tesselation.adaptive.error")(.1f)).Get<double>();
+		adaptiveError = props.Get(Property(propName + ".tessellation.adaptive.error")(adaptiveError)).Get<double>();
+
+		// For compatibility with the past
+		u_int solidSideCount = Max(0, props.Get(Property(propName + ".tesselation.solid.sidecount")(3)).Get<int>());
+		solidSideCount = Max(0, props.Get(Property(propName + ".tessellation.solid.sidecount")(solidSideCount)).Get<int>());
+		// For compatibility with the past
+		bool solidCapBottom = props.Get(Property(propName + ".tesselation.solid.capbottom")(false)).Get<bool>();
+		solidCapBottom = props.Get(Property(propName + ".tessellation.solid.capbottom")(solidCapBottom)).Get<bool>();
+		// For compatibility with the past
+		bool solidCapTop = props.Get(Property(propName + ".tesselation.solid.captop")(false)).Get<bool>();
+		solidCapTop = props.Get(Property(propName + ".tessellation.solid.captop")(solidCapTop)).Get<bool>();
+		// For compatibility with the past
+		bool useCameraPosition = props.Get(Property(propName + ".tesselation.usecameraposition")(false)).Get<bool>();
+		useCameraPosition = props.Get(Property(propName + ".tessellation.usecameraposition")(useCameraPosition)).Get<bool>();
+
+		luxrays::cyHairFile strandsFile;
+		const int strandsCount = strandsFile.LoadFromFile(fileName.c_str());
+		if (strandsCount <= 0)
+			throw std::runtime_error("Unable to read strands file: " + fileName);
+
+		shape = std::make_unique<StrendsShape>(
+			*this,
+			&strandsFile, tessellationType,
+			adaptiveMaxDepth, adaptiveError,
+			solidSideCount, solidCapBottom, solidCapTop,
+			useCameraPosition
+		);
+
+	} else
+		throw std::runtime_error("Unknown shape type: " + shapeType);
+
+	// Refine returns the Shape owning the produced mesh
+	ShapeUPtr result = shape->Refine(*this);
+	result->SetName(shapeName);
+	auto &mesh = result->GetSubmeshes()[0].get();
+	mesh.SetName(shapeName);
+	mesh.SetShapeName(shapeName);
+	return result;
+}
+
 ShapeUPtr Scene::CreateShapeModifier(
 	const std::string &shapeName,
 	const Properties &props,
@@ -227,6 +368,20 @@ ShapeUPtr Scene::CreateShapeModifier(
 	const std::unordered_map<std::string, std::size_t> *blockIndex
 ) {
 	const std::string propName = "scene.shapes." + shapeName;
+
+	// Shape modifiers (as opposed to data-importing shapes, handled by
+	// ParseDataImportingShape) take one or several source Shapes. They are
+	// organized into three sub-categories, each with a distinct API:
+	//   * Vertex-level (ApplyToShape): operate ONCE on the source Shape's
+	//     common point buffer (displacement, merge on distance, tessellate,
+	//     subdiv uniform). Implemented as static XShape::ApplyToShape.
+	//   * Group (multi-source): aggregate the submeshes of several source
+	//     shapes into one merged result submesh (built and refined once).
+	//   * Mesh-level (per-submesh Refine): operate per submesh of the source
+	//     shape, grouping the results (pointiness, subdiv adaptive, simplify,
+	//     harlequin, AOV shapes, bevel, cameraprojuv). Per-submesh so that
+	//     normals/UVs/colors/AOVs stay consistent within each submesh
+	//     (discontinuity preservation).
 
 	// The source of a shape modifier is a Shape (a group of submeshes), not
 	// a submesh. Source shapes of the same ParseShapes block being created
@@ -267,10 +422,20 @@ ShapeUPtr Scene::CreateShapeModifier(
 	const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
 	const std::string sourceName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 
+	// Data-importing shapes (mesh, inlined mesh, strands) build a Shape directly
+	// from external data (a PLY file, inlined vertices/faces, a strands file)
+	// and need no source Shape: they are handled by ParseDataImportingShape,
+	// which produces a single result submesh named after the shape
+	if (shapeType == "mesh" || shapeType == "inlinedmesh" || shapeType == "strands")
+		return ParseDataImportingShape(shapeName, props);
+
+	// === Vertex-level modifiers (ApplyToShape) ===
+	//
 	// Vertex-level modifiers (displacement, merge on distance) are applied
 	// ONCE on the source shape, on its common point buffer: all the result
 	// submeshes share the same displaced/welded buffer, so shared edges stay
-	// welded (watertight)
+	// welded (watertight). They are implemented as static XShape::ApplyToShape
+	// and return a Shape directly.
 	if (shapeType == "displacement") {
 		if (!isSourceShapeDefined(sourceName))
 			throw std::runtime_error("Unknown shape name in a displacement shape: " + shapeName);
@@ -416,47 +581,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 	auto createModifier = [&](ExtTriangleMesh *srcMesh) -> ShapeModifierUPtr {
 	ShapeModifierUPtr shape;
 
-	if (shapeType == "mesh") {
-
-		const auto meshFileName = SLG_FileNameResolver.ResolveFile(
-			props.Get(Property(propName + ".ply")("")).Get<std::string>()
-		);
-
-		auto meshShape = std::make_unique<MeshShape>(meshFileName);
-
-		if (props.IsDefined(propName + ".transformation")) {
-			// Apply the transformation
-			const Matrix4x4 mat = props.Get(Property(propName +
-					".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
-			meshShape->ApplyTransform(Transform(mat));
-		} else {
-			const Matrix4x4 mat = props.Get(Property(propName +
-				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
-			meshShape->SetLocal2World(Transform(mat));
-		}
-
-		shape = std::move(meshShape);
-
-	} else if (shapeType == "inlinedmesh") {
-
-		auto meshShape = std::make_unique<MeshShape>(
-			CreateInlinedShape(shapeName, propName, props)
-		);
-
-		if (props.IsDefined(propName + ".transformation")) {
-			// Apply the transformation
-			const Matrix4x4 mat = props.Get(Property(propName +
-					".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
-			meshShape->ApplyTransform(Transform(mat));
-		} else {
-			const Matrix4x4 mat = props.Get(Property(propName +
-				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
-			meshShape->SetLocal2World(Transform(mat));
-		}
-
-		shape = std::move(meshShape);
-
-	} else if (shapeType == "pointiness") {
+	if (shapeType == "pointiness") {
 
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
@@ -479,118 +604,6 @@ ShapeUPtr Scene::CreateShapeModifier(
 			*srcMesh,
 			aovIndex
 		);
-
-	} else if (shapeType == "strands") {
-
-		const auto fileName = SLG_FileNameResolver.ResolveFile(
-			props.Get(Property(propName + ".file")("strands.hair")).Get<std::string>()
-		);
-
-		// For compatibility with the past
-		std::string tessellationTypeStr = props.Get(
-			Property(propName + ".tesselation.type")("ribbon")
-		).Get<std::string>();
-		tessellationTypeStr = props.Get(
-			Property(propName + ".tessellation.type")(tessellationTypeStr)
-		).Get<std::string>();
-
-		StrendsShape::TessellationType tessellationType;
-		if (tessellationTypeStr == "ribbon")
-			tessellationType = StrendsShape::TESSEL_RIBBON;
-		else if (tessellationTypeStr == "ribbonadaptive")
-			tessellationType = StrendsShape::TESSEL_RIBBON_ADAPTIVE;
-		else if (tessellationTypeStr == "solid")
-			tessellationType = StrendsShape::TESSEL_SOLID;
-		else if (tessellationTypeStr == "solidadaptive")
-			tessellationType = StrendsShape::TESSEL_SOLID_ADAPTIVE;
-		else
-			throw std::runtime_error("Tessellation type unknown: " + tessellationTypeStr);
-
-		// For compatibility with the past
-		u_int adaptiveMaxDepth = Max(
-			0,
-			props.Get(
-				Property(propName + ".tesselation.adaptive.maxdepth")(8)
-			).Get<int>()
-		);
-		adaptiveMaxDepth = Max(
-			0,
-			props.Get(
-				Property(propName + ".tessellation.adaptive.maxdepth")(adaptiveMaxDepth)
-			).Get<int>()
-		);
-		// For compatibility with the past
-		float adaptiveError = props.Get(Property(propName + ".tesselation.adaptive.error")(.1f)).Get<double>();
-		adaptiveError = props.Get(Property(propName + ".tessellation.adaptive.error")(adaptiveError)).Get<double>();
-
-		// For compatibility with the past
-		u_int solidSideCount = Max(0, props.Get(Property(propName + ".tesselation.solid.sidecount")(3)).Get<int>());
-		solidSideCount = Max(0, props.Get(Property(propName + ".tessellation.solid.sidecount")(solidSideCount)).Get<int>());
-		// For compatibility with the past
-		bool solidCapBottom = props.Get(Property(propName + ".tesselation.solid.capbottom")(false)).Get<bool>();
-		solidCapBottom = props.Get(Property(propName + ".tessellation.solid.capbottom")(solidCapBottom)).Get<bool>();
-		// For compatibility with the past
-		bool solidCapTop = props.Get(Property(propName + ".tesselation.solid.captop")(false)).Get<bool>();
-		solidCapTop = props.Get(Property(propName + ".tessellation.solid.captop")(solidCapTop)).Get<bool>();
-
-		// For compatibility with the past
-		bool useCameraPosition = props.Get(Property(propName + ".tesselation.usecameraposition")(false)).Get<bool>();
-		useCameraPosition = props.Get(Property(propName + ".tessellation.usecameraposition")(useCameraPosition)).Get<bool>();
-
-		luxrays::cyHairFile strandsFile;
-		const int strandsCount = strandsFile.LoadFromFile(fileName.c_str());
-		if (strandsCount <= 0)
-			throw std::runtime_error("Unable to read strands file: " + fileName);
-
-		shape = std::make_unique<StrendsShape>(
-			*this,
-			&strandsFile, tessellationType,
-			adaptiveMaxDepth, adaptiveError,
-			solidSideCount, solidCapBottom, solidCapTop,
-			useCameraPosition
-		);
-
-	} else if (shapeType == "group") {
-
-		std::vector<std::string> shapeNamesKeys = props.GetAllUniqueSubNames(propName, true);
-		if (shapeNamesKeys.size() > 0) {
-			std::vector<GroupShape::MeshRefWrapper> meshes;
-			std::vector<Transform> trans;
-			for (auto const &shapeNamesKey : shapeNamesKeys) {
-				// Extract the index
-				const auto shapeNamesNumberStr = Property::ExtractField(shapeNamesKey, 3);
-				if (shapeNamesNumberStr == "")
-					throw std::runtime_error(
-						"Syntax error in group shape definition: " + shapeName
-					);
-
-				const auto prefix = propName + "." + shapeNamesNumberStr;
-
-				const auto name = props.Get(
-					Property(prefix + ".shape")("shape")
-				).Get<std::string>();
-				if (!isSourceShapeDefined(name))
-					throw std::runtime_error(
-						"Unknown shape name in a group shape " + shapeName + ": " + name
-					);
-
-				for (auto &sub : getSourceShape(name).GetSubmeshes())
-					meshes.emplace_back(sub.get());
-
-				if (props.IsDefined(prefix + ".transformation")) {
-					const Matrix4x4 mat = props.Get(
-						Property(prefix + ".transformation")(Matrix4x4::MAT_IDENTITY)
-					).Get<Matrix4x4>();
-					trans.push_back(Transform(mat));
-				} else
-					trans.push_back(Transform(Matrix4x4::MAT_IDENTITY));
-			}
-
-			shape = std::make_unique<GroupShape>(meshes, trans);
-
-		} else {
-			throw std::runtime_error("A shape group can not be empty: " + shapeName);
-		}
 
 	} else if (shapeType == "subdiv") {
 
@@ -789,10 +802,45 @@ ShapeUPtr Scene::CreateShapeModifier(
 	return shape;
 	};
 
-	// Source-less types: a single result submesh named after the shape
-	if (shapeType == "mesh" || shapeType == "inlinedmesh" ||
-			shapeType == "strands" || shapeType == "group") {
-		ShapeModifierUPtr shape = createModifier(nullptr);
+	// === Group modifier (multi-source) ===
+	//
+	// A group aggregates the submeshes of several source shapes into a single
+	// merged result submesh (named after the group). Its members are listed
+	// inline (not through a single .source). It is built once and refined once.
+	if (shapeType == "group") {
+		std::vector<GroupShape::MeshRefWrapper> meshes;
+		std::vector<Transform> trans;
+		for (auto const &shapeNamesKey : props.GetAllUniqueSubNames(propName, true)) {
+			// Extract the index
+			const auto shapeNamesNumberStr = Property::ExtractField(shapeNamesKey, 3);
+			if (shapeNamesNumberStr == "")
+				throw std::runtime_error(
+					"Syntax error in group shape definition: " + shapeName
+				);
+
+			const auto prefix = propName + "." + shapeNamesNumberStr;
+
+			const auto name = props.Get(
+				Property(prefix + ".shape")("shape")
+			).Get<std::string>();
+			if (!isSourceShapeDefined(name))
+				throw std::runtime_error(
+					"Unknown shape name in a group shape " + shapeName + ": " + name
+				);
+
+			for (auto &sub : getSourceShape(name).GetSubmeshes())
+				meshes.emplace_back(sub.get());
+
+			if (props.IsDefined(prefix + ".transformation")) {
+				const Matrix4x4 mat = props.Get(
+					Property(prefix + ".transformation")(Matrix4x4::MAT_IDENTITY)
+				).Get<Matrix4x4>();
+				trans.push_back(Transform(mat));
+			} else
+				trans.push_back(Transform(Matrix4x4::MAT_IDENTITY));
+		}
+
+		ShapeModifierUPtr shape = std::make_unique<GroupShape>(meshes, trans);
 		// Refine returns the Shape owning the produced mesh
 		ShapeUPtr result = shape->Refine(*this);
 		result->SetName(shapeName);
@@ -802,7 +850,14 @@ ShapeUPtr Scene::CreateShapeModifier(
 		return result;
 	}
 
-	// Sourced mesh-level types: apply per submesh of the source shape
+	// === Mesh-level modifiers (per-submesh Refine) ===
+	//
+	// Mesh-level modifiers (pointiness, subdiv-adaptive, simplify, harlequin,
+	// islandaov, randomtriangleaov, edgedetectoraov, bevel, cameraprojuv, ...)
+	// are applied PER SUBMESH of the source shape; the results are grouped into
+	// the result shape (named shapeName, or shapeName + index when the source
+	// has several submeshes). Per-submesh so that normals/UVs/colors/AOVs stay
+	// consistent within each submesh (discontinuity preservation).
 	if (!isSourceShapeDefined(sourceName))
 		throw std::runtime_error("Unknown shape name in a " + shapeType + " shape: " + shapeName);
 	Shape &srcShape = getSourceShape(sourceName);
