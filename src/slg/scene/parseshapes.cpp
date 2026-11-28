@@ -78,6 +78,7 @@ void Scene::ParseShapes(const Properties &props) {
 		shapeIndex[shapeNames[i]] = i;
 	}
 
+	// Detect groups
 	// A shape may reference as source another shape of this same block.
 	// Record those intra-block dependencies as index lists (the graph is
 	// acyclic: a shape can never be its own ancestor).
@@ -150,7 +151,7 @@ void Scene::ParseShapes(const Properties &props) {
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
-ShapeUPtr Scene::CreateInlinedMesh(const std::string &shapeName, const std::string &propName, const Properties &props) {
+ShapeUPtr Scene::CreateInlinedShape(const std::string &shapeName, const std::string &propName, const Properties &props) {
 	// The mesh definition is in-lined
 	u_int pointsSize;
 	VertexBuffer points;
@@ -439,7 +440,7 @@ ShapeUPtr Scene::CreateShapeModifier(
 	} else if (shapeType == "inlinedmesh") {
 
 		auto meshShape = std::make_unique<MeshShape>(
-			CreateInlinedMesh(shapeName, propName, props)
+			CreateInlinedShape(shapeName, propName, props)
 		);
 
 		if (props.IsDefined(propName + ".transformation")) {
