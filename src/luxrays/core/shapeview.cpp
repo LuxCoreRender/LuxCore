@@ -125,3 +125,5 @@ ExtTriangleMeshUPtr MakeGlobalView(
 }
 
 }  // namespace luxrays
+
+// vim: autoindent noexpandtab tabstop=4 shiftwidth=4
