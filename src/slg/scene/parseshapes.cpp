@@ -54,6 +54,11 @@
 using namespace luxrays;
 using namespace slg;
 
+// Inherited from the original design, the Scene Description Language makes
+// no distinction between genuine shapes (inlined mesh, strands, group),
+// which provide the geometry, and shape modifiers (subdiv, simplify, ...),
+// which transform it. As a result, ParseShapes is responsible for both:
+// parsing the genuine shapes and applying the shape modifiers.
 void Scene::ParseShapes(const Properties &props) {
 	std::vector<std::string> shapeKeys = props.GetAllUniqueSubNames("scene.shapes");
 	if (shapeKeys.size() == 0) {
