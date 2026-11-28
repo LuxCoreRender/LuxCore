@@ -29,7 +29,6 @@
 #include "luxrays/core/trianglemesh.h"
 #include "slg/scene/scene.h"
 
-using namespace std;
 using namespace luxrays;
 using namespace slg;
 
@@ -52,7 +51,7 @@ constexpr u_int NO_TRIANGLE = 0xffffffffu;
 // write targets a chunk-private array, no lock or atomic operation is
 // required, and the result is deterministic: the minimum always wins, exactly
 // like a serial first-wins pass over the triangles.
-vector<u_int> ComputeVertexTriangleIndex(const ExtTriangleMesh &mesh) {
+std::vector<u_int> ComputeVertexTriangleIndex(const ExtTriangleMesh &mesh) {
 	const u_int vertCount = mesh.GetTotalVertexCount();
 	const u_int triCount = mesh.GetTotalTriangleCount();
 	const auto tris = mesh.GetTriangles();
@@ -63,16 +62,16 @@ vector<u_int> ComputeVertexTriangleIndex(const ExtTriangleMesh &mesh) {
 	// stay cache friendly or the scatter pass below becomes memory bound and
 	// slower than with less chunks
 	const u_int maxChunksByMem = Max(2u,
-			(u_int)(size_t(16) * 1024 * 1024 / (size_t(vertCount) * sizeof(u_int) + 1)));
+			(u_int)(std::size_t(16) * 1024 * 1024 / (std::size_t(vertCount) * sizeof(u_int) + 1)));
 	const u_int chunkCount = Max(1u, Min(triCount / MIN_TRIS_PER_CHUNK,
 			Min((u_int)tbb::this_task_arena::max_concurrency(), maxChunksByMem)));
 	const u_int trisPerChunk = (triCount + chunkCount - 1) / chunkCount;
 
 	// The minimum triangle index referencing each vertex, per chunk. The chunk
 	// arrays are disjoint so the writes are race free
-	vector<u_int> chunkMins(size_t(chunkCount) * vertCount, NO_TRIANGLE);
+	std::vector<u_int> chunkMins(std::size_t(chunkCount) * vertCount, NO_TRIANGLE);
 	tbb::parallel_for(0u, chunkCount, [&](u_int chunkIndex) {
-		u_int *mins = &chunkMins[size_t(chunkIndex) * vertCount];
+		u_int *mins = &chunkMins[std::size_t(chunkIndex) * vertCount];
 
 		const u_int startTri = chunkIndex * trisPerChunk;
 		const u_int endTri = Min(startTri + trisPerChunk, triCount);
@@ -85,12 +84,12 @@ vector<u_int> ComputeVertexTriangleIndex(const ExtTriangleMesh &mesh) {
 
 	// Combine the chunk results: the lowest-indexed triangle referencing each
 	// vertex wins
-	vector<u_int> triangleIndex(vertCount, 0);
+	std::vector<u_int> triangleIndex(vertCount, 0);
 	tbb::parallel_for(0u, vertCount, [&](u_int vertIndex) {
 		u_int triIndex = NO_TRIANGLE;
 		for (u_int chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex)
 			triIndex = Min(triIndex,
-					chunkMins[size_t(chunkIndex) * vertCount + vertIndex]);
+					chunkMins[std::size_t(chunkIndex) * vertCount + vertIndex]);
 		triangleIndex[vertIndex] = (triIndex == NO_TRIANGLE) ? 0u : triIndex;
 	});
 
@@ -104,7 +103,7 @@ vector<u_int> ComputeVertexTriangleIndex(const ExtTriangleMesh &mesh) {
 // The differential buffers are passed uninitialized: this function writes all
 // their entries.
 void ComputeVertexDifferentials(const ExtTriangleMesh &mesh,
-		const vector<u_int> &triangleIndex,
+		const std::vector<u_int> &triangleIndex,
 		std::span<Vector> dpdu, std::span<Vector> dpdv,
 		std::span<Normal> dndu, std::span<Normal> dndv) {
 	if (mesh.GetTotalTriangleCount() == 0)
@@ -135,15 +134,11 @@ void ComputeVertexDifferentials(const ExtTriangleMesh &mesh,
 	});
 }
 
-} // namespace
-
-
-namespace {
 
 // Compute the displaced positions of a mesh (height/vector displacement).
 // Runs once per shape: the result is shared by all the submeshes of the
 // result shape (a Buffer copy shares storage).
-static VertexBuffer ComputeDisplacedVertices(
+VertexBuffer ComputeDisplacedVertices(
 		luxrays::ExtTriangleMeshRef srcMesh,
 		const Texture &dispMap,
 		const DisplacementShape::Params &params
@@ -168,7 +163,7 @@ static VertexBuffer ComputeDisplacedVertices(
 
 	// The lowest-indexed triangle referencing each vertex. Unreferenced
 	// vertices get index 0.
-	const vector<u_int> triangleIndex = ComputeVertexTriangleIndex(srcMesh);
+	const std::vector<u_int> triangleIndex = ComputeVertexTriangleIndex(srcMesh);
 
 	// Compute the geometry differentials of the vertices
 	ComputeVertexDifferentials(srcMesh, triangleIndex, dpdu, dpdv, dndu, dndv);
@@ -263,7 +258,7 @@ DisplacementShape::DisplacementShape(luxrays::ExtTriangleMeshRef srcMesh, const 
 
 	// I need vertex UVs for vector displacement
 	if ((params.mapType == VECTOR_DISPLACEMENT) && !srcMesh.HasUVs(params.uvIndex))
-		throw runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
+		throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
 
 	const double startTime = WallClockTime();
 
@@ -292,6 +287,7 @@ DisplacementShape::DisplacementShape(luxrays::ExtTriangleMeshRef srcMesh, const 
 	SDL_LOG("Displacement time: " << (boost::format("%.3f") % (endTime - startTime)) << "secs");
 }
 
+// Entry point (static)
 ShapeUPtr DisplacementShape::ApplyToShape(
 		ShapeConstRef srcShape,
 		const Texture &dispMap,
@@ -301,7 +297,7 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	SDL_LOG("Displacement shape " << resultName << " with texture " << dispMap.GetName());
 
 	if (srcShape.GetSubmeshCount() == 0)
-		throw runtime_error("Displacement shape on an empty shape: " + resultName);
+		throw std::runtime_error("Displacement shape on an empty shape: " + resultName);
 
 	// Submeshes sharing one point buffer are displaced ONCE on that common
 	// buffer and share the displaced buffer (a Buffer copy shares storage),
@@ -315,7 +311,7 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	// group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
-	for (size_t i = 0; i < submeshes.size(); ++i) {
+	for (std::size_t i = 0; i < submeshes.size(); ++i) {
 		auto &sm = submeshes[i].get();
 		auto view = sm.HasVertexMap() ? MakeGlobalView(sm, srcShape) : nullptr;
 		if (view) {
@@ -325,8 +321,8 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 			work[i] = &sm;
 		}
 	}
-	std::unordered_map<const void *, std::vector<size_t>> groups;
-	for (size_t i = 0; i < work.size(); ++i)
+	std::unordered_map<const void *, std::vector<std::size_t>> groups;
+	for (std::size_t i = 0; i < work.size(); ++i)
 		groups[work[i]->GetVertexBuffer().Data()].push_back(i);
 
 	// Displaced buffer per vertex-buffer group. The displacement is computed
@@ -339,34 +335,34 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	std::unordered_map<const void *, VertexBuffer> displacedPerGroup;
 	for (auto &[bufPtr, indices] : groups) {
 		const VertexBuffer &groupBuf = work[indices[0]]->GetVertexBuffer();
-		const size_t P = groupBuf.Count();
+		const std::size_t P = groupBuf.Count();
 		VertexBuffer disp(P);
 		disp.Set(groupBuf);
 		std::vector<Vector> accum(P, Vector(0.f, 0.f, 0.f));
 		std::vector<u_int> count(P, 0);
-		for (size_t idx : indices) {
+		for (std::size_t idx : indices) {
 			ExtTriangleMesh &sm = submeshes[idx].get();
 			if (!sm.HasNormals())
 				sm.ComputeNormals();
 			if ((params.mapType == VECTOR_DISPLACEMENT) && !sm.HasUVs(params.uvIndex))
-				throw runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
+				throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
 			VertexBuffer localDisp = ComputeDisplacedVertices(sm, dispMap, params);
 			const auto localVerts = sm.GetVertices();
 			if (sm.HasVertexMap()) {
 				const auto &map = sm.GetVertexMap();
-				for (size_t l = 0; l < localDisp.Count(); ++l) {
+				for (std::size_t l = 0; l < localDisp.Count(); ++l) {
 					const u_int g = map[l];
 					accum[g] += Vector(localDisp[l] - localVerts[l]);
 					++count[g];
 				}
 			} else {
-				for (size_t l = 0; l < localDisp.Count(); ++l) {
+				for (std::size_t l = 0; l < localDisp.Count(); ++l) {
 					accum[l] += Vector(localDisp[l] - localVerts[l]);
 					++count[l];
 				}
 			}
 		}
-		for (size_t g = 0; g < P; ++g)
+		for (std::size_t g = 0; g < P; ++g)
 			if (count[g] > 0)
 				disp[g] = groupBuf[g] + accum[g] / count[g];
 		displacedPerGroup.emplace(bufPtr, std::move(disp));
@@ -376,7 +372,7 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 		displacedPerGroup[work[0]->GetVertexBuffer().Data()]);
 	const bool single = work.size() == 1;
 	u_int k = 0;
-	for (size_t wi = 0; wi < work.size(); ++wi) {
+	for (std::size_t wi = 0; wi < work.size(); ++wi) {
 		ExtTriangleMesh &m = *work[wi];
 		const VertexBuffer &newVertices = displacedPerGroup[m.GetVertexBuffer().Data()];
 		auto subShape = m.Copy(
