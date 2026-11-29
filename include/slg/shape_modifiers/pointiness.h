@@ -29,6 +29,7 @@ class PointinessShape : public ShapeModifier {
 public:
 	// destAOVIndex = NULL_INDEX means use the alpha channel
 	PointinessShape(luxrays::ExtTriangleMeshRef srcMesh, const u_int destAOVIndex);
+	PointinessShape(luxrays::ShapeConstRef srcShape, const u_int destAOVIndex);
 	virtual ~PointinessShape();
 
 	virtual ShapeType GetType() const override { return POINTINESS; }
