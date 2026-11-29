@@ -441,6 +441,10 @@ private:
 	// Register a triangle mesh into its Shape handle (must already be
 	// defined through DefineShape); called by DefineMesh
 	void RegisterMeshShape(luxrays::ExtTriangleMesh &mesh);
+	// Remove a mesh from its Shape handle's submesh list; called when the
+	// mesh is replaced or deleted, so the Shape never holds a dangling
+	// reference to it
+	void UnregisterMeshShape(luxrays::ExtMesh &mesh);
 	// List the shapes of the scene (name, submesh count, and submesh names)
 	// to the log
 	void ListShapes();
