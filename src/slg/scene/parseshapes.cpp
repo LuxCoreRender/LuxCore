@@ -912,6 +912,10 @@ void Scene::ParseShapes(const Properties &props) {
 	SDL_LOG("Shape count: " << shapeCount << " ("
 		<< (boost::format("%.3f") % (WallClockTime() - startTime)) << " secs)");
 
+#ifdef NDEBUG
+	ListShapes()
+#endif
+
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
