@@ -525,6 +525,7 @@ Scene::DefineStrands(const string &shapeName, const slg::cyHairFile &strandsFile
 			useCameraPosition);
 
 	auto resultShape = shape.Refine(*this);
+	resultShape->SetName(shapeName);
 	auto meshes = resultShape->ReleaseOwnedMeshes();
 	auto &mesh = *meshes[0];
 	mesh.SetName(shapeName);
