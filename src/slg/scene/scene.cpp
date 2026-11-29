@@ -304,6 +304,17 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	shape.AddSubmesh(mesh);
 }
 
+void Scene::ListShapes() {
+	const ShapeDefinitions &shapes = GetShapes();
+	SDL_LOG("Listing " << shapes.GetSize() << " shape(s)");
+	for (u_int i = 0; i < shapes.GetSize(); ++i) {
+		const ShapeConstRef shape = shapes.GetShape(i);
+		SDL_LOG("Shape '" << shape.GetName() << "': " << shape.GetSubmeshCount() << " submesh(es)");
+		for (const auto &sm : shape.GetSubmeshes())
+			SDL_LOG("    submesh '" << sm.get().GetName() << "'");
+	}
+}
+
 void Scene::SetShapeVertexBuffer(const std::string &shapeName, const luxrays::VertexBuffer &vertices) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 	if (shapeDefs.IsShapeDefined(shapeName))

@@ -434,6 +434,9 @@ private:
 	// Register a triangle mesh into its Shape handle (created on demand from
 	// the mesh shape name, defaulting to the mesh name); called by DefineMesh
 	void RegisterMeshShape(luxrays::ExtTriangleMesh &mesh);
+	// List the shapes of the scene (name, submesh count, and submesh names)
+	// to the log
+	void ListShapes();
 	SceneObjectUPtr CreateObject(const u_int defaultObjID, const std::string &objName, const luxrays::Properties &props);
 	LightSourceUPtr CreateLightSource(const std::string &lightName, const luxrays::Properties &props);
 
