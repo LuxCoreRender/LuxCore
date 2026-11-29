@@ -54,6 +54,9 @@ class PathVolumeInfo;
 class BSDF;
 class ImageMapConfig;
 
+// Shape modifier source-resolution helper (defined in parseshapes.cpp).
+struct ShapeModifierSourceResolver;
+
 	// OpenCL data types
 namespace ocl {
 #include "slg/scene/scene_types.cl"
@@ -378,6 +381,28 @@ private:
 		Scene &scene, const std::string &shapeName, const luxrays::Properties &props,
 		const std::vector<luxrays::ShapeUPtr> *blockShapes,
 		const std::unordered_map<std::string, std::size_t> *blockIndex);
+
+	// Shape modifier category helpers (implementation details, not Scene
+	// methods). They build the result Shape(s) of a shape modifier and need
+	// access to Scene's private internals: ApplyVertexModifiers uses the
+	// private GetTexture accessor (displacement maps); ApplyMeshModifiers uses
+	// the private GetCamera accessor (adaptive subdivision, simplify). Declared
+	// friends.
+	friend luxrays::ShapeUPtr ApplyVertexModifiers(
+		Scene &scene, const luxrays::Properties &props, const std::string &shapeName,
+		const std::string &shapeType, const std::string &propName,
+		ShapeModifierSourceResolver &resolver);
+	friend std::vector<ShapeModifierUPtr> ApplyMeshModifiers(
+		Scene &scene, const luxrays::Properties &props, const std::string &shapeName,
+		const std::string &shapeType, const std::string &propName,
+		ShapeModifierSourceResolver &resolver);
+
+	// Shape modifier source-resolution helper (implementation detail, not a
+	// Scene method). Holds the ParseShapes block state and the captured Scene;
+	// its methods resolve source shape names (which may be mesh names) and fetch
+	// source Shapes. Declared friend so it can access Scene's private internals
+	// (GetTexture, GetShapes, GetExtMeshes, IsShapeDefined, IsMeshDefined).
+	friend struct ShapeModifierSourceResolver;
 
 	CameraUPtr camera;  // The scene owns the camera
 						//

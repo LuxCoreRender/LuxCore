@@ -56,38 +56,21 @@ using namespace slg;
 
 namespace slg {
 
-// Parse a shape modifier: it takes one or several source Shapes and transforms
-// them (vertex-level, group, or mesh-level). Implementation detail, not a
-// Scene method (see the forward declaration above).
-luxrays::ShapeUPtr CreateShapeModifier(
-	Scene &scene,
-	const std::string &shapeName,
-	const Properties &props,
-	const std::vector<ShapeUPtr> *blockShapes,
-	const std::unordered_map<std::string, std::size_t> *blockIndex
-) {
-	const std::string propName = "scene.shapes." + shapeName;
+// === Shape modifier source-resolution helper ===
+//
+// Resolves the source Shape of a shape modifier. A shape modifier takes one or
+// several source Shapes; a source name may also be a mesh name (e.g. old scene
+// files): it is resolved through the mesh's shape name. Holds the ParseShapes
+// block state (blockShapes / blockIndex, the latter only containing already
+// created shapes) and the captured Scene. Declared a friend of Scene (see
+// scene.h) so its methods can access Scene's private internals (GetTexture,
+// GetShapes, GetExtMeshes, IsShapeDefined, IsMeshDefined).
+struct ShapeModifierSourceResolver {
+	Scene &scene;
+	const std::vector<ShapeUPtr> *blockShapes;
+	const std::unordered_map<std::string, std::size_t> *blockIndex;
 
-	// Shape modifiers take one or several source Shapes. They are organized
-	// into three sub-categories, each with a distinct API:
-	//   * Vertex-level (ApplyToShape): operate ONCE on the source Shape's
-	//     common point buffer (displacement, merge on distance, tessellate,
-	//     subdiv uniform). Implemented as static XShape::ApplyToShape.
-	//   * Group (multi-source): aggregate the submeshes of several source
-	//     shapes into one merged result submesh (built and refined once).
-	//   * Mesh-level (per-submesh Refine): operate per submesh of the source
-	//     shape, grouping the results (pointiness, subdiv adaptive, simplify,
-	//     harlequin, AOV shapes, bevel, cameraprojuv). Per-submesh so that
-	//     normals/UVs/colors/AOVs stay consistent within each submesh
-	//     (discontinuity preservation).
-
-	// The source of a shape modifier is a Shape (a group of submeshes), not
-	// a submesh. Source shapes of the same ParseShapes block being created
-	// in parallel are resolved from blockShapes (only already-created
-	// ones); the rest come from the shape cache
-	// A source name may also be a mesh name (e.g. old scene files): resolve
-	// it through the mesh's shape name
-	auto resolveSourceShapeName = [&](const std::string &name) -> std::string {
+	std::string ResolveSourceShapeName(const std::string &name) const {
 		if (scene.IsShapeDefined(name))
 			return name;
 		if (scene.IsMeshDefined(name)) {
@@ -99,36 +82,48 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		}
 		return name;
 	};
-	auto isSourceShapeDefined = [&](const std::string &name) {
+
+	bool IsSourceShapeDefined(const std::string &name) const {
 		if (blockIndex) {
 			const auto it = blockIndex->find(name);
 			if (it != blockIndex->end())
 				return (*blockShapes)[it->second] != nullptr;
 		}
-		return scene.IsShapeDefined(resolveSourceShapeName(name));
+		return scene.IsShapeDefined(ResolveSourceShapeName(name));
 	};
-	auto getSourceShape = [&](const std::string &name) -> const Shape& {
+
+	const Shape &GetSourceShape(const std::string &name) const {
 		if (blockIndex) {
 			const auto it = blockIndex->find(name);
 			if (it != blockIndex->end() && (*blockShapes)[it->second])
 				return *(*blockShapes)[it->second];
 		}
-		return scene.GetShapes().GetShape(resolveSourceShapeName(name));
+		return scene.GetShapes().GetShape(ResolveSourceShapeName(name));
 	};
+};
 
-	// Get the shape type
-	const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
-	const std::string sourceName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-
-	// === Vertex-level modifiers (ApplyToShape) ===
-	//
-	// Vertex-level modifiers (displacement, merge on distance) are applied
-	// ONCE on the source shape, on its common point buffer: all the result
-	// submeshes share the same displaced/welded buffer, so shared edges stay
-	// welded (watertight). They are implemented as static XShape::ApplyToShape
-	// and return a Shape directly.
+// === Vertex-level modifiers (ApplyToShape) ===
+//
+// Vertex-level modifiers (displacement, merge on distance, tessellate, subdiv
+// uniform) are applied ONCE on the source Shape, on its common point buffer:
+// all the result submeshes share the same displaced/welded buffer, so shared
+// edges stay welded (watertight). They are implemented as static
+// XShape::ApplyToShape and return a Shape directly.
+luxrays::ShapeUPtr ApplyVertexModifiers(
+	Scene &scene,
+	const Properties &props,
+	const std::string &shapeName,
+	const std::string &shapeType,
+	const std::string &propName,
+	ShapeModifierSourceResolver &resolver
+) {
+	// displacement
 	if (shapeType == "displacement") {
-		if (!isSourceShapeDefined(sourceName))
+		const std::string sourceName = props.Get(
+			Property(propName + ".source")("")
+		).Get<std::string>();
+
+		if (!resolver.IsSourceShapeDefined(sourceName))
 			throw std::runtime_error("Unknown shape name in a displacement shape: " + shapeName);
 
 		TextureConstRef tex = scene.GetTexture(props.Get(Property(propName + ".map")(0.f)));
@@ -163,15 +158,20 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		params.normalSmooth = props.Get(Property(propName + ".normalsmooth")(true)).Get<bool>();
 
 		return DisplacementShape::ApplyToShape(
-			getSourceShape(sourceName),
+			resolver.GetSourceShape(sourceName),
 			tex,
 			params,
 			shapeName
 		);
 	}
 
+	// merge on distance
 	if (shapeType == "mergeondistance") {
-		if (!isSourceShapeDefined(sourceName))
+		const std::string sourceName = props.Get(
+			Property(propName + ".source")("")
+		).Get<std::string>();
+
+		if (!resolver.IsSourceShapeDefined(sourceName))
 			throw std::runtime_error(
 				"Unknown source shape name '" + sourceName + "'"
 				+ "in mergeondistance shape '" + shapeName + "'"
@@ -186,20 +186,20 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		bool importNormals = props.Get(Property(propName + ".importnormals")(false)).Get<bool>();
 
 		return MergeOnDistanceShape::ApplyToShape(
-			getSourceShape(sourceName),
+			resolver.GetSourceShape(sourceName),
 			tolerance,
 			importNormals,
 			shapeName
 		);
 	}
 
+	// tessellate
 	if (shapeType == "tessellate") {
-
 		const std::string sourceName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
 
-		if (!isSourceShapeDefined(sourceName))
+		if (!resolver.IsSourceShapeDefined(sourceName))
 			throw std::runtime_error("Unknown shape name in a tessellate shape: " + shapeName);
 
 		// rate is an exponent: each edge is split into N = 2^rate segments
@@ -212,14 +212,18 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		// Tessellate the whole source shape as one merged mesh when its
 		// submeshes share the point buffer (watertight), resplit per submesh
 		return TessellateShape::ApplyToShape(
-			getSourceShape(sourceName),
+			resolver.GetSourceShape(sourceName),
 			rate,
 			interpolatedNormals,
 			shapeName
 		);
 	}
 
+	// subdiv (uniform path: Shape-level subdivision, i.e. no maxedgescreensize)
 	if (shapeType == "subdiv") {
+		const std::string sourceName = props.Get(
+			Property(propName + ".source")("")
+		).Get<std::string>();
 
 		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
 		const float maxEdgeScreenSize = Max(
@@ -227,58 +231,126 @@ luxrays::ShapeUPtr CreateShapeModifier(
 			0.0
 		);
 
-		if (maxEdgeScreenSize <= 0.f) {
-			// Uniform path: Shape-level subdivision. The merged envelope of
-			// the source shape's submeshes is subdivided ONCE (cached on the
-			// source Shape), then the result is split back per source submesh
-			// (or per material slot when matslot is set).
-			if (!isSourceShapeDefined(sourceName))
-				throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
+		if (maxEdgeScreenSize > 0.f)
+			return nullptr;  // adaptive path: handled per-submesh by ApplyMeshModifiers
 
-			const float sharpnessThresholdRadians = props.Get(
-				Property(propName + ".sharpnessthreshold")(0.512)).Get<double>();
-			const float creaseWeight = props.Get(
-				Property(propName + ".creaseweight")(10.0)).Get<double>();
+		if (!resolver.IsSourceShapeDefined(sourceName))
+			throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
 
-			const std::string creasesProp = props.Get(
-				Property(propName + ".creases")("computed")).Get<std::string>();
-			SubdivCreaseMode creaseMode;
-			if (creasesProp == "none")
-				creaseMode = SubdivCreaseMode::NONE;
-			else if (creasesProp == "imported")
-				creaseMode = SubdivCreaseMode::IMPORTED;
-			else if (creasesProp == "computed")
-				creaseMode = SubdivCreaseMode::COMPUTED;
-			else
-				throw std::runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
+		const float sharpnessThresholdRadians = props.Get(
+			Property(propName + ".sharpnessthreshold")(0.512)).Get<double>();
+		const float creaseWeight = props.Get(
+			Property(propName + ".creaseweight")(10.0)).Get<double>();
 
-			const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
+		const std::string creasesProp = props.Get(
+			Property(propName + ".creases")("computed")).Get<std::string>();
+		SubdivCreaseMode creaseMode;
+		if (creasesProp == "none")
+			creaseMode = SubdivCreaseMode::NONE;
+		else if (creasesProp == "imported")
+			creaseMode = SubdivCreaseMode::IMPORTED;
+		else if (creasesProp == "computed")
+			creaseMode = SubdivCreaseMode::COMPUTED;
+		else
+			throw std::runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
 
-			return SubdivShape::ApplyToShape(
-				getSourceShape(sourceName),
-				maxLevel,
-				sharpnessThresholdRadians,
-				creaseWeight,
-				creaseMode,
-				matSlot,
-				shapeName
-			);
-		}
-		// Adaptive path (maxedgescreensize): handled per submesh below
+		const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
+
+		return SubdivShape::ApplyToShape(
+			resolver.GetSourceShape(sourceName),
+			maxLevel,
+			sharpnessThresholdRadians,
+			creaseWeight,
+			creaseMode,
+			matSlot,
+			shapeName
+		);
 	}
 
-	// Mesh-level modifiers are applied per submesh of the source shape; the
-	// results are grouped into the result shape
-	auto createModifier = [&](ExtTriangleMesh *srcMesh) -> ShapeModifierUPtr {
-	ShapeModifierUPtr shape;
+	return nullptr;  // not a vertex-level modifier
+}
 
+// === Group modifier (multi-source) ===
+//
+// A group aggregates the submeshes of several source shapes into a single
+// merged result submesh (named after the group). Its members are listed
+// inline (not through a single .source). It is built once and refined once.
+luxrays::ShapeUPtr ApplyGroupModifier(
+	Scene &scene,
+	const Properties &props,
+	const std::string &shapeName,
+	const std::string &propName,
+	ShapeModifierSourceResolver &resolver
+) {
+	std::vector<GroupShape::MeshRefWrapper> meshes;
+	std::vector<Transform> trans;
+	for (auto const &shapeNamesKey : props.GetAllUniqueSubNames(propName, true)) {
+		// Extract the index
+		const auto shapeNamesNumberStr = Property::ExtractField(shapeNamesKey, 3);
+		if (shapeNamesNumberStr == "")
+			throw std::runtime_error(
+				"Syntax error in group shape definition: " + shapeName
+			);
+
+		const auto prefix = propName + "." + shapeNamesNumberStr;
+
+		const auto name = props.Get(
+			Property(prefix + ".shape")("shape")
+		).Get<std::string>();
+		if (!resolver.IsSourceShapeDefined(name))
+			throw std::runtime_error(
+				"Unknown shape name in a group shape " + shapeName + ": " + name
+			);
+
+		for (auto &sub : resolver.GetSourceShape(name).GetSubmeshes())
+			meshes.emplace_back(sub.get());
+
+		if (props.IsDefined(prefix + ".transformation")) {
+			const Matrix4x4 mat = props.Get(
+				Property(prefix + ".transformation")(Matrix4x4::MAT_IDENTITY)
+			).Get<Matrix4x4>();
+			trans.push_back(Transform(mat));
+		} else
+			trans.push_back(Transform(Matrix4x4::MAT_IDENTITY));
+	}
+
+	ShapeModifierUPtr shape = std::make_unique<GroupShape>(meshes, trans);
+	// Refine returns the Shape owning the produced mesh
+	ShapeUPtr result = shape->Refine(scene);
+	result->SetName(shapeName);
+	auto &mesh = result->GetSubmeshes()[0].get();
+	mesh.SetName(shapeName);
+	mesh.SetShapeName(shapeName);
+	return result;
+}
+
+// === Mesh-level modifiers (per-submesh Refine) ===
+//
+// Mesh-level modifiers (pointiness, subdiv-adaptive, simplify, harlequin,
+// islandaov, randomtriangleaov, edgedetectoraov, bevel, cameraprojuv, ...) are
+// applied PER SUBMESH of the source shape; the results are grouped into the
+// result shape (named shapeName, or shapeName + index when the source has
+// several submeshes). Per-submesh so that normals/UVs/colors/AOVs stay
+// consistent within each submesh (discontinuity preservation). Returns one
+// ShapeModifier per source submesh (in submesh order); the result assembly
+// (Refine + grouping) is done by the caller.
+std::vector<ShapeModifierUPtr> ApplyMeshModifiers(
+	Scene &scene,
+	const Properties &props,
+	const std::string &shapeName,
+	const std::string &shapeType,
+	const std::string &propName,
+	ShapeModifierSourceResolver &resolver
+) {
+	std::vector<ShapeModifierUPtr> modifiers;
+
+	// pointiness
 	if (shapeType == "pointiness") {
-
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
 
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a pointiness shape: " + shapeName);
 
 		const u_int aovIndex = props.Get(
@@ -291,18 +363,19 @@ luxrays::ShapeUPtr CreateShapeModifier(
 				+ ToString(EXTMESH_MAX_DATA_COUNT)
 			);
 
-		shape = std::make_unique<PointinessShape>(
-			*srcMesh,
-			aovIndex
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<PointinessShape>(
+				sm.get(),
+				aovIndex
+			));
 
 	} else if (shapeType == "subdiv") {
 
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
 
 		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
@@ -328,47 +401,52 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		// envelope (set by BlendLuxCore; -1 = keep all faces)
 		const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
 
-		shape = std::make_unique<SubdivShape>(
-			//camera,
-			CameraConstPtr(&scene.GetCamera()),
-			*srcMesh,
-			maxLevel,
-			maxEdgeScreenSize,
-			sharpnessThresholdRadians,
-			creaseWeight,
-			creaseMode,
-			matSlot
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<SubdivShape>(
+				//camera,
+				CameraConstPtr(&scene.GetCamera()),
+				sm.get(),
+				maxLevel,
+				maxEdgeScreenSize,
+				sharpnessThresholdRadians,
+				creaseWeight,
+				creaseMode,
+				matSlot
+			));
 
 	} else if (shapeType == "subdiv_old") {
 
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a subdiv_old shape: " + shapeName);
 
 		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
 
-		shape = std::make_unique<SubdivOldShape>(
-			*srcMesh,
-			maxLevel
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<SubdivOldShape>(
+				sm.get(),
+				maxLevel
+			));
 
 	} else if (shapeType == "harlequin") {
 
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error(
 				"Unknown shape name in a harlequin shape: " + shapeName
 			);
 
-		shape = std::make_unique<HarlequinShape>(
-			*srcMesh
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<HarlequinShape>(
+				sm.get()
+			));
 
 	} else if (shapeType == "simplify_old") {
 		SDL_LOG("WARNING: the simplify_old shape type is deprecated, use simplify instead (shape: " << shapeName << ")");
@@ -376,7 +454,7 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error(
 				"Unknown shape name in a simplify_old shape: " + shapeName
 			);
@@ -393,19 +471,21 @@ luxrays::ShapeUPtr CreateShapeModifier(
 			Property(propName + ".preserveborder")(false)
 		).Get<bool>();
 
-		shape = std::make_unique<SimplifyShape>(
-			CameraConstPtr(&scene.GetCamera()),
-			*srcMesh,
-			target,
-			edgeScreenSize,
-			preserveBorder
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<SimplifyShape>(
+				CameraConstPtr(&scene.GetCamera()),
+				sm.get(),
+				target,
+				edgeScreenSize,
+				preserveBorder
+			));
 
 	} else if (shapeType == "simplify") {
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error(
 				"Unknown shape name in a simplify shape: " + shapeName
 			);
@@ -422,38 +502,44 @@ luxrays::ShapeUPtr CreateShapeModifier(
 			Property(propName + ".preserveborder")(false)
 		).Get<bool>();
 
-		shape = std::make_unique<SimplifyShape2>(
-			CameraConstPtr(&scene.GetCamera()),
-			*srcMesh,
-			target,
-			edgeScreenSize,
-			preserveBorder
-		);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<SimplifyShape2>(
+				CameraConstPtr(&scene.GetCamera()),
+				sm.get(),
+				target,
+				edgeScreenSize,
+				preserveBorder
+			));
 
 	} else if (shapeType == "islandaov") {
 
 		const std::string sourceMeshName = props.Get(
 			Property(propName + ".source")("")
 		).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a islandaov shape: " + shapeName);
 
 		const u_int dataIndex = Clamp(props.Get(Property(propName + ".dataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
-		
-		shape = std::make_unique<IslandAOVShape>(*srcMesh, dataIndex);
+
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<IslandAOVShape>(sm.get(), dataIndex));
 	} else if (shapeType == "randomtriangleaov") {
 		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a randomtriangleaov shape: " + shapeName);
 
 		const u_int srcDataIndex = Clamp(props.Get(Property(propName + ".srcdataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 		const u_int dstDataIndex = Clamp(props.Get(Property(propName + ".dstdataindex")(0u)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 
-		shape = std::make_unique<RandomTriangleAOVShape>(*srcMesh,
-				srcDataIndex, dstDataIndex);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<RandomTriangleAOVShape>(sm.get(),
+					srcDataIndex, dstDataIndex));
 	} else if (shapeType == "edgedetectoraov") {
 		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a edgedetectoraov shape: " + shapeName);
 
 		const u_int aovIndex0 = props.Get(Property(propName + ".aovindex0")(0)).Get<u_int>();
@@ -468,95 +554,93 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		if (aovIndex2 >= EXTMESH_MAX_DATA_COUNT)
 			throw std::runtime_error("Edgedetectoraov aov index 2 must be less than: " + ToString(EXTMESH_MAX_DATA_COUNT));
 
-		shape = std::make_unique<EdgeDetectorAOVShape>(*srcMesh,
-				aovIndex0, aovIndex1, aovIndex2);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<EdgeDetectorAOVShape>(sm.get(),
+					aovIndex0, aovIndex1, aovIndex2));
 	} else if (shapeType == "bevel") {
 		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a bevel shape: " + shapeName);
 
 		const float geometryBevel = props.Get(Property(propName + ".bevel.radius")(0.f)).Get<double>();
 
-		shape = std::make_unique<BevelShape>(*srcMesh, geometryBevel);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<BevelShape>(sm.get(), geometryBevel));
 	} else if (shapeType == "cameraprojuv") {
 		const std::string sourceMeshName = props.Get(Property(propName + ".source")("")).Get<std::string>();
-		if (!isSourceShapeDefined(sourceMeshName))
+		if (!resolver.IsSourceShapeDefined(sourceMeshName))
 			throw std::runtime_error("Unknown shape name in a cameraprojuv shape: " + shapeName);
 
 		const u_int uvIndex = Clamp(props.Get(Property(propName + ".uvindex")(0)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
 
-		shape = std::make_unique<CameraProjUVShape>(*srcMesh, uvIndex);
+		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
+		for (auto &sm : srcShape.GetSubmeshes())
+			modifiers.push_back(std::make_unique<CameraProjUVShape>(sm.get(), uvIndex));
 	} else
-
 		throw std::runtime_error("Unknown shape type: " + shapeType);
 
-	return shape;
-	};
+	return modifiers;
+}
 
-	// === Group modifier (multi-source) ===
-	//
-	// A group aggregates the submeshes of several source shapes into a single
-	// merged result submesh (named after the group). Its members are listed
-	// inline (not through a single .source). It is built once and refined once.
-	if (shapeType == "group") {
-		std::vector<GroupShape::MeshRefWrapper> meshes;
-		std::vector<Transform> trans;
-		for (auto const &shapeNamesKey : props.GetAllUniqueSubNames(propName, true)) {
-			// Extract the index
-			const auto shapeNamesNumberStr = Property::ExtractField(shapeNamesKey, 3);
-			if (shapeNamesNumberStr == "")
-				throw std::runtime_error(
-					"Syntax error in group shape definition: " + shapeName
-				);
+// === Entry point of the shape modifier parser ===
+//
+// Dispatches a shape modifier to one of the category functions above based on
+// its type: vertex-level (displacement, merge on distance, tessellate, subdiv
+// uniform), group, or mesh-level (pointiness, subdiv-adaptive, simplify, ...).
+// Declared a friend of Scene (see scene.h) so it can access Scene's private
+// internals.
+luxrays::ShapeUPtr CreateShapeModifier(
+	Scene &scene,
+	const std::string &shapeName,
+	const Properties &props,
+	const std::vector<ShapeUPtr> *blockShapes,
+	const std::unordered_map<std::string, std::size_t> *blockIndex
+) {
+	const std::string propName = "scene.shapes." + shapeName;
 
-			const auto prefix = propName + "." + shapeNamesNumberStr;
+	ShapeModifierSourceResolver resolver(scene, blockShapes, blockIndex);
+	const std::string shapeType = props.Get(Property(propName + ".type")("mesh")).Get<std::string>();
+	const std::string sourceName = props.Get(Property(propName + ".source")("")).Get<std::string>();
 
-			const auto name = props.Get(
-				Property(prefix + ".shape")("shape")
-			).Get<std::string>();
-			if (!isSourceShapeDefined(name))
-				throw std::runtime_error(
-					"Unknown shape name in a group shape " + shapeName + ": " + name
-				);
+	// Group modifier (multi-source): handled separately.
+	if (shapeType == "group")
+		return ApplyGroupModifier(scene, props, shapeName, propName, resolver);
 
-			for (auto &sub : getSourceShape(name).GetSubmeshes())
-				meshes.emplace_back(sub.get());
+	// Vertex-level modifiers (displacement, merge on distance, tessellate,
+	// subdiv-uniform): applied ONCE on the source Shape.
+	if (shapeType == "displacement" || shapeType == "mergeondistance" || shapeType == "tessellate")
+		return ApplyVertexModifiers(scene, props, shapeName, shapeType, propName, resolver);
 
-			if (props.IsDefined(prefix + ".transformation")) {
-				const Matrix4x4 mat = props.Get(
-					Property(prefix + ".transformation")(Matrix4x4::MAT_IDENTITY)
-				).Get<Matrix4x4>();
-				trans.push_back(Transform(mat));
-			} else
-				trans.push_back(Transform(Matrix4x4::MAT_IDENTITY));
-		}
-
-		ShapeModifierUPtr shape = std::make_unique<GroupShape>(meshes, trans);
-		// Refine returns the Shape owning the produced mesh
-		ShapeUPtr result = shape->Refine(scene);
-		result->SetName(shapeName);
-		auto &mesh = result->GetSubmeshes()[0].get();
-		mesh.SetName(shapeName);
-		mesh.SetShapeName(shapeName);
-		return result;
+	// Subdiv uniform path: Shape-level subdivision (subdiv applied ONCE on the
+	// merged envelope of the source shape's submeshes). The adaptive path
+	// (maxedgescreensize > 0) is a mesh-level modifier: fall through to
+	// ApplyMeshModifiers.
+	if (shapeType == "subdiv") {
+		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
+		const float maxEdgeScreenSize = Max(
+			props.Get(Property(propName + ".maxedgescreensize")(0.0)).Get<double>(),
+			0.0
+		);
+		if (maxEdgeScreenSize <= 0.f)
+			return ApplyVertexModifiers(scene, props, shapeName, shapeType, propName, resolver);
 	}
 
-	// === Mesh-level modifiers (per-submesh Refine) ===
-	//
-	// Mesh-level modifiers (pointiness, subdiv-adaptive, simplify, harlequin,
-	// islandaov, randomtriangleaov, edgedetectoraov, bevel, cameraprojuv, ...)
-	// are applied PER SUBMESH of the source shape; the results are grouped into
-	// the result shape (named shapeName, or shapeName + index when the source
-	// has several submeshes). Per-submesh so that normals/UVs/colors/AOVs stay
-	// consistent within each submesh (discontinuity preservation).
-	if (!isSourceShapeDefined(sourceName))
+	// Mesh-level modifiers: applied per submesh of the source shape. The result
+	// assembly (Refine + grouping) is done here; ApplyMeshModifiers returns one
+	// ShapeModifier per source submesh (in submesh order).
+	if (!resolver.IsSourceShapeDefined(sourceName))
 		throw std::runtime_error("Unknown shape name in a " + shapeType + " shape: " + shapeName);
-	const Shape &srcShape = getSourceShape(sourceName);
+
+	std::vector<ShapeModifierUPtr> modifiers = ApplyMeshModifiers(
+		scene, props, shapeName, shapeType, propName, resolver
+	);
+	const Shape &srcShape = resolver.GetSourceShape(sourceName);
 	const bool single = srcShape.GetSubmeshCount() == 1;
 	ShapeUPtr result;
 	u_int k = 0;
-	for (auto &sm : srcShape.GetSubmeshes()) {
-		ShapeModifierUPtr shape = createModifier(&sm.get());
+	for (ShapeModifierUPtr& shape : modifiers) {
 		ShapeUPtr sub = shape->Refine(scene);
 		auto &mesh = sub->GetSubmeshes()[0].get();
 		mesh.SetName(single ? shapeName : shapeName + "i" + ToString(k));
@@ -568,7 +652,7 @@ luxrays::ShapeUPtr CreateShapeModifier(
 			// Adopt the whole sub-shape: its mesh becomes a submesh of the
 			// result shape and the sub-shape is kept alive (the mesh
 			// references it through Mesh::GetShape())
-			result->AddSubmesh(std::move(sub));
+			result->AddSubshape(std::move(sub));
 		}
 		++k;
 	}
