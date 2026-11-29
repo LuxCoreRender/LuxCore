@@ -217,6 +217,10 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 		// A replacement for an existing mesh
 		auto& oldMesh = extMeshCache.GetExtMesh(meshName);
 
+		// The old mesh leaves its Shape handle's submesh list (it is about
+		// to be destroyed by the caller once swapped out of the cache)
+		UnregisterMeshShape(oldMesh);
+
 		// Replace old mesh direct references with new one and get the list
 		// of scene objects referencing the old mesh
 		std::unordered_set<const SceneObject *> modifiedObjsList;
@@ -243,7 +247,8 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 	// This is the only place where it is safe to call extMeshCache.DefineExtMesh()
 	auto [newMeshRef, oldMeshPtr] = extMeshCache.DefineExtMesh(std::move(mesh));
 
-	// Register the triangle mesh into its Shape handle (created on demand)
+	// Register the triangle mesh into its Shape handle (must already be
+	// defined through DefineShape)
 	if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&newMeshRef))
 		RegisterMeshShape(*triMesh);
 
@@ -260,6 +265,16 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 		std::ref(newMeshRef),
 		oldMeshPtr ? std::move(oldMeshPtr) : nullptr
 	);
+}
+
+void Scene::UnregisterMeshShape(ExtMesh &mesh) {
+	auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&mesh);
+	if (!triMesh)
+		return;
+	const std::string &shapeName = triMesh->GetShapeName();
+	if (shapeName.empty() || !shapeDefs.IsShapeDefined(shapeName))
+		return;
+	shapeDefs.GetShape(shapeName).RemoveSubmesh(*triMesh);
 }
 
 void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
@@ -728,6 +743,7 @@ void Scene::RemoveUnusedMeshes() {
 
 		if (referencedMesh.count(&mesh) == 0) {
 			SDL_LOG("Deleting unreferenced mesh: " << extMeshName);
+			UnregisterMeshShape(mesh);
 			moveToTrash(extMeshCache.DeleteExtMesh(extMeshName));
 			deleted = true;
 		}
