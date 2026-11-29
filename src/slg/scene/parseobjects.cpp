@@ -160,6 +160,7 @@ void Scene::ParseObjects(const Properties &props) {
 	}
 	SDL_LOG("Scene objects count: " << objCount);
 
+
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
