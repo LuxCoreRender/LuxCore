@@ -221,7 +221,7 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh, ShapeUPtr&& sha
 		shapeDefs.DefineShape(std::move(shape));
 	else
 		// Keep the mesh's shape alive by adopting it into the existing one
-		shapeDefs.GetShape(ownName).AddSubmesh(std::move(shape));
+		shapeDefs.GetShape(ownName).AddSubshape(std::move(shape));
 
 	return DefineMesh(std::move(mesh));
 }

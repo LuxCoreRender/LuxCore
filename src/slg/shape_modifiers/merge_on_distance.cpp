@@ -909,7 +909,7 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 		mesh.SetName(single ? resultName : resultName + "i" + luxrays::ToString(k));
 		mesh.SetShapeName(resultName);
 		// Adopt the whole sub-shape (keeps the mesh's Shape alive)
-		result->AddSubmesh(std::move(subShape));
+		result->AddSubshape(std::move(subShape));
 		++k;
 	}
 

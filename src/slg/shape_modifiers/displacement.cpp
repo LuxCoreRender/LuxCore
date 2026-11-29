@@ -390,7 +390,7 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 		mesh.SetShapeName(resultName);
 		// Adopt the whole sub-shape: the mesh becomes a submesh of the result
 		// and the sub-shape is kept alive (the mesh references it)
-		result->AddSubmesh(std::move(subShape));
+		result->AddSubshape(std::move(subShape));
 		++k;
 	}
 

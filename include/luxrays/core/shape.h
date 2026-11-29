@@ -91,7 +91,7 @@ public:
 	// Adopt a whole sub-shape: its owned meshes become submeshes of this
 	// shape, and the sub-shape itself is kept alive (its meshes reference
 	// it through Mesh::GetShape())
-	void AddSubmesh(luxrays::ShapeUPtr &&sub) {
+	void AddSubshape(luxrays::ShapeUPtr &&sub) {
 		for (auto &mesh : sub->ReleaseOwnedMeshes())
 			AddSubmesh(std::move(mesh));
 		ownedSubShapes.push_back(std::move(sub));
@@ -118,7 +118,7 @@ private:
 	luxrays::VertexBuffer vertices;
 	std::vector<std::reference_wrapper<luxrays::ExtTriangleMesh>> submeshes;
 	std::vector<luxrays::ExtTriangleMeshUPtr> ownedMeshes;
-	// Sub-shapes adopted through AddSubmesh(ShapeUPtr&&), kept alive because
+	// Sub-shapes adopted through AddSubshape(ShapeUPtr&&), kept alive because
 	// their meshes hold a const reference to them
 	std::vector<luxrays::ShapeUPtr> ownedSubShapes;
 
