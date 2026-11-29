@@ -894,12 +894,14 @@ void Scene::ParseShapes(const Properties &props) {
 	double lastPrint = startTime;
 	u_int shapeCount = 0;
 	for (std::size_t i = 0; i < shapeTotal; ++i) {
-		// Define the result submesh meshes (serial, in the original key
-		// order, so mesh indices are unchanged), then the result shape
+		// Define the result shape first (the submesh meshes reference it),
+		// then the result submesh meshes (serial, in the original key order,
+		// so mesh indices are unchanged)
 		ShapeUPtr &shape = shapes[i];
-		for (auto &mesh : shape->ReleaseOwnedMeshes())
-			DefineMesh(std::move(mesh));
+		auto meshes = shape->ReleaseOwnedMeshes();
 		DefineShape(std::move(shape));
+		for (auto &mesh : meshes)
+			DefineMesh(std::move(mesh));
 		++shapeCount;
 
 		const double now = WallClockTime();
@@ -912,8 +914,8 @@ void Scene::ParseShapes(const Properties &props) {
 	SDL_LOG("Shape count: " << shapeCount << " ("
 		<< (boost::format("%.3f") % (WallClockTime() - startTime)) << " secs)");
 
-#ifdef NDEBUG
-	ListShapes()
+#ifndef NDEBUG
+	ListShapes();
 #endif
 
 	editActions.AddActions(GEOMETRY_EDIT);
