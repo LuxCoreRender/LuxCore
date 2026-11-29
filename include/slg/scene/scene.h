@@ -145,11 +145,6 @@ public:
 	// Use one of the following methods, do not directly call extMeshCache.DefineExtMesh()
 	ReturnType<ExtMesh> DefineMesh(ExtMeshUPtr&& mesh);
 
-	// Define a mesh together with the Shape it is built on (the mesh holds a
-	// const reference to the Shape): the Shape is adopted into the scene
-	// shape definitions, so it outlives the mesh
-	ReturnType<ExtMesh> DefineMesh(ExtMeshUPtr&& mesh, luxrays::ShapeUPtr&& shape);
-
 	ReturnType<ExtTriangleMesh> DefineMesh(ExtTriangleMeshUPtr&& mesh);
 
 	ReturnType<ExtInstanceTriangleMesh> DefineMesh(ExtInstanceTriangleMeshUPtr&& mesh);
@@ -165,6 +160,7 @@ public:
 	std::recursive_mutex &MeshDefMutex() { return meshDefMtx; }
 
 	ReturnType<ExtTriangleMesh> DefineMesh(
+		const std::string meshName,
 		const std::string &shapeName,
 		luxrays::VertexBuffer&& p,
 		luxrays::TriangleBuffer&& vi,
@@ -175,6 +171,7 @@ public:
 	);
 
 	ReturnType<ExtTriangleMesh> DefineMesh(
+		const std::string meshName,
 		const std::string &shapeName,
 		luxrays::VertexBuffer&& p,
 		luxrays::TriangleBuffer&& vi,
@@ -185,14 +182,14 @@ public:
 	);
 
 	ReturnType<ExtTriangleMesh> DefineMeshExt(
+		const std::string meshName,
 		const std::string &shapeName,
 		luxrays::VertexBuffer&& p,
 		luxrays::TriangleBuffer&& vi,
 		luxrays::NormalBuffer&& n,
 		std::optional<luxrays::ExtMeshProp<luxrays::UV>> uvs,
 		std::optional<luxrays::ExtMeshProp<luxrays::Spectrum>> cols,
-		std::optional<luxrays::ExtMeshProp<float>> alphas,
-		const std::optional<std::string> &submeshName = std::nullopt
+		std::optional<luxrays::ExtMeshProp<float>> alphas
 	);
 
 	ReturnType<ExtInstanceTriangleMesh> DefineMesh(
@@ -288,14 +285,24 @@ public:
 	TextureConstRef GetTexture(const luxrays::Property &prop) const;
 
 	// Shape handles: one Shape per object, grouping its submeshes and owning
-	// the canonical shared point buffer. Shapes are created automatically by
-	// DefineMesh (from the mesh shape name, defaulting to the mesh name), or
-	// directly with DefineShape(). Shape modifiers take a Shape as input.
+	// the canonical shared point buffer. Shapes are defined with
+	// DefineShape() before the meshes referencing them are defined with
+	// DefineMesh(). Shape modifiers take a Shape as input.
 	const auto& GetShapes() const { return shapeDefs; }
+	// Define a Shape handle. A Shape already registered under the same name
+	// is NOT replaced (meshes hold a const reference to their Shape, so
+	// replacing it would dangle them): the new Shape is adopted into the
+	// existing one instead, which keeps it alive.
 	std::tuple<luxrays::Shape&, luxrays::ShapeUPtr> DefineShape(luxrays::ShapeUPtr&& shape) {
+		const std::string &name = shape->GetName();
+		if (shapeDefs.IsShapeDefined(name)) {
+			luxrays::Shape &existing = shapeDefs.GetShape(name);
+			existing.AddSubshape(std::move(shape));
+			return std::make_tuple(std::ref(existing), luxrays::ShapeUPtr(nullptr));
+		}
 		return shapeDefs.DefineShape(std::move(shape));
 	}
-	// Move a mesh to another Shape handle (created on demand)
+	// Move a mesh to another Shape handle (must be defined through DefineShape)
 	void SetMeshShapeName(const std::string &meshName, const std::string &shapeName);
 	// Set the canonical vertex buffer of a shape (Buffer copy shares the
 	// storage). Used when submeshes reference the shape buffer through a
@@ -431,8 +438,8 @@ private:
 	VolumeUPtr CreateVolume(const u_int defaultVolID, const std::string &volName, const luxrays::Properties &props);
 	MaterialUPtr CreateMaterial(const u_int defaultMatID, const std::string &matName, const luxrays::Properties &props);
 
-	// Register a triangle mesh into its Shape handle (created on demand from
-	// the mesh shape name, defaulting to the mesh name); called by DefineMesh
+	// Register a triangle mesh into its Shape handle (must already be
+	// defined through DefineShape); called by DefineMesh
 	void RegisterMeshShape(luxrays::ExtTriangleMesh &mesh);
 	// List the shapes of the scene (name, submesh count, and submesh names)
 	// to the log
