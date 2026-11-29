@@ -187,15 +187,17 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 			// It is a mesh to define
 			auto shape = ExtTriangleMesh::Load(SLG_FileNameResolver.ResolveFile(shapeName));
 			auto meshes = shape->ReleaseOwnedMeshes();
-			auto &mesh = *meshes[0];
+			auto &mesh = *meshes[0];  // Assumption: only 1 mesh in ply
 			mesh.SetName(shapeName);
+			mesh.SetShapeName(shapeName);
 			shape->SetName(shapeName);
 
 			const Matrix4x4 mat = props.Get(Property(propName +
 				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
 			mesh.SetLocal2World(Transform(mat));
 
-			DefineMesh(std::move(meshes[0]), std::move(shape));
+			DefineShape(std::move(shape));
+			DefineMesh(std::move(meshes[0]));
 		}
 	} else if (props.IsDefined(propName + ".vertices")) {
 		// For compatibility with the past SDL syntax
@@ -205,10 +207,12 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 			// It is a mesh to define
 			auto shape = CreateInlinedShape(shapeName, propName, props);
 			auto meshes = shape->ReleaseOwnedMeshes();
-			auto &mesh = *meshes[0];
+			auto &mesh = *meshes[0];  // Assumption: only 1 mesh in shape
 			mesh.SetName(shapeName);
+			mesh.SetShapeName(shapeName);
 			shape->SetName(shapeName);
-			DefineMesh(std::move(meshes[0]), std::move(shape));
+			DefineShape(std::move(shape));
+			DefineMesh(std::move(meshes[0]));
 		}
 	} else if (props.IsDefined(propName + ".shape")) {
 		shapeName = props.Get(Property(propName + ".shape")("")).Get<string>();

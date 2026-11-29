@@ -1373,7 +1373,9 @@ static void Scene_DefineMesh1(
   }
 
   mesh->SetName(meshName);
-  scene->DefineMesh(std::move(mesh), std::move(shape));
+  mesh->SetShapeName(meshName);
+  scene->DefineShape(std::move(shape));
+  scene->DefineMesh(std::move(mesh));
 }
 
 [[ deprecated ]]
@@ -1486,7 +1488,9 @@ static void Scene_DefineMeshExt1(
 	}
 
   mesh->SetName(meshName);
-  scene->DefineMesh(std::move(mesh), std::move(shape));
+  mesh->SetShapeName(meshName);
+  scene->DefineShape(std::move(shape));
+  scene->DefineMesh(std::move(mesh));
 }
 
 [[ deprecated ]]
@@ -1979,7 +1983,9 @@ static luxrays::ShapeUPtr buildExtMesh(
 	// Create the mesh on a Shape owning the (shared or owned) vertex buffer:
 	// a Buffer copy shares the storage, so the shape buffer is shared, not
 	// copied, when the points come from another mesh
-	auto shape = std::make_unique<luxrays::Shape>(a.meshName, *sharedPoints);
+	auto shapeName = a.shapeName ? *a.shapeName : a.meshName;
+
+	auto shape = std::make_unique<luxrays::Shape>(shapeName, *sharedPoints);
 	auto newMesh = std::make_unique<luxrays::ExtTriangleMesh>(
 		*shape,
 		std::move(triangles),
@@ -1991,8 +1997,8 @@ static luxrays::ShapeUPtr buildExtMesh(
 	// Register as a submesh (ref) so a shape transform propagates to it
 	shape->AddSubmesh(*newMesh);
 	newMesh->SetName(a.meshName);
-	if (a.shapeName)
-		newMesh->SetShapeName(*a.shapeName);
+	newMesh->SetShapeName(shapeName);
+
 	if (!a.upairs.empty())
 		newMesh->SetCreases(std::move(a.upairs), std::move(a.weights));
 	if (a.hasVertexIndices && canonical) {
@@ -2093,9 +2099,10 @@ static void Scene_DefineMeshExt3(
 		}
 		// Build the mesh but do not insert it into the scene
 		auto newShape = buildExtMesh(scene, a, nullptr, canonicalPtr);
-		// Insert mesh into the scene (with the Shape it is built on)
+		// Insert the Shape first, then the mesh referencing it
 		auto meshes = newShape->ReleaseOwnedMeshes();
-		scene->DefineMesh(std::move(meshes[0]), std::move(newShape));
+		scene->DefineShape(std::move(newShape));
+		scene->DefineMesh(std::move(meshes[0]));
 		if (canonicalPtr && a.shapeName)
 			scene->GetSlgScene().SetShapeVertexBuffer(*a.shapeName, canonical);
 	}
@@ -2174,7 +2181,9 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payl
 	}
 	for (auto &a : parsed) {
 		auto newShape = buildExtMesh(scene, a, &builtByName, canonicalPtr);
-		builtByName.emplace(a.meshName, &newShape->GetSubmeshes()[0].get());
+		auto shapeName = a.shapeName ? *a.shapeName : a.meshName;
+
+		builtByName.emplace(shapeName, &newShape->GetSubmeshes()[0].get());
 		built.push_back(std::move(newShape));
 	}
 	// One lock for the insertions only: per mesh it is just a cache map
@@ -2187,7 +2196,8 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payl
 		std::lock_guard<std::recursive_mutex> batchLock(scene->GetSlgScene().MeshDefMutex());
 		for (auto &s : built) {
 			auto meshes = s->ReleaseOwnedMeshes();
-			scene->DefineMesh(std::move(meshes[0]), std::move(s));
+			scene->DefineShape(std::move(s));
+			scene->DefineMesh(std::move(meshes[0]));
 		}
 		if (canonicalPtr && !canonicalShapeName.empty())
 			scene->GetSlgScene().SetShapeVertexBuffer(canonicalShapeName, canonical);
