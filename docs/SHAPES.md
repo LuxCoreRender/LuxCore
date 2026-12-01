@@ -11,13 +11,19 @@ A **submesh** is one `ExtTriangleMesh` of the group. Submeshes of a shape
 share the canonical point buffer, so shared edges stay welded (watertight)
 across material slots / islands.
 
-A mesh may store only the vertices its triangles actually reference: the
-triangle indices are then **local** (`0..countVertices-1`) and a **vertex map**
-(`vertexMap[local] = global`) maps them into the Shape's canonical buffer. All
-per-vertex data (positions, normals, UVs, colors, alphas, vertex AOVs) is
-compacted through the map at construction (`ExtTriangleMesh::CompactVertexData`);
-triangle topology and triangle AOVs are not touched. `MakeGlobalView()` rebuilds
-a transient global-indexed view of such a submesh for shape-level work.
+A mesh **always** stores only the vertices its triangles actually reference —
+it is never allowed to own its points directly: the triangle indices are
+**local** (`0..countVertices-1`) and a **vertex map** (`vertexMap[local] =
+global`) maps them into the Shape's canonical buffer. All per-vertex data
+(positions, normals, UVs, colors, alphas, vertex AOVs) is compacted through the
+map at construction (`ExtTriangleMesh::CompactVertexData`, always run, even
+when the map turns out to be the identity); triangle topology and triangle AOVs
+are not touched. `Scene::RegisterMeshShape` enforces the invariant at
+registration: the mesh must have a vertex map and every mapped index must be in
+range of the Shape's buffer. `MakeGlobalView()` rebuilds a transient
+global-indexed view of a submesh for shape-level work (the view carries an
+identity vertex map over the canonical buffer, so sibling views can be merged
+index-by-index).
 
 ## Shape modifiers
 
