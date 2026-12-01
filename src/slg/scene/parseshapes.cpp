@@ -638,22 +638,45 @@ luxrays::ShapeUPtr CreateShapeModifier(
 	);
 	const Shape &srcShape = resolver.GetSourceShape(sourceName);
 	const bool single = srcShape.GetSubmeshCount() == 1;
-	ShapeUPtr result;
-	u_int k = 0;
-	for (ShapeModifierUPtr& shape : modifiers) {
+	// Refine every per-submesh modifier result
+	std::vector<ShapeUPtr> subs;
+	subs.reserve(modifiers.size());
+	size_t totalVerts = 0;
+	for (ShapeModifierUPtr &shape : modifiers) {
 		ShapeUPtr sub = shape->Refine(scene);
-		auto &mesh = sub->GetSubmeshes()[0].get();
-		mesh.SetName(single ? shapeName : shapeName + "i" + ToString(k));
-		mesh.SetShapeName(shapeName);
-		if (!result) {
-			result = std::move(sub);
-			result->SetName(shapeName);
-		} else {
-			// Adopt the whole sub-shape: its mesh becomes a submesh of the
-			// result shape and the sub-shape is kept alive (the mesh
-			// references it through Mesh::GetShape())
-			result->AddSubshape(std::move(sub));
+		totalVerts += sub->GetVertices().Count();
+		subs.push_back(std::move(sub));
+	}
+	// Merge all the result sub-shape buffers into ONE canonical buffer owned
+	// by the result Shape: a registered submesh's vertex map must index the
+	// Shape's buffer (a mesh never owns its points directly)
+	luxrays::VertexBuffer merged(totalVerts);
+	{
+		size_t offset = 0;
+		for (const auto &sub : subs) {
+			const auto srcVerts = sub->GetVertices();
+			for (size_t i = 0; i < srcVerts.Count(); ++i)
+				merged[offset + i] = srcVerts[i];
+			offset += srcVerts.Count();
 		}
+	}
+	auto result = std::make_unique<Shape>(shapeName, std::move(merged));
+	u_int k = 0;
+	size_t offset = 0;
+	for (auto &sub : subs) {
+		auto &srcMesh = sub->GetSubmeshes()[0].get();
+		// Compose the submesh's own map (into its sub-shape buffer) with the
+		// buffer offset -> a map into the result Shape's merged buffer
+		const std::vector<u_int> &ownMap = srcMesh.GetVertexMap();
+		std::vector<u_int> map(ownMap.size());
+		for (size_t l = 0; l < ownMap.size(); ++l)
+			map[l] = ownMap[l] + (u_int)offset;
+		// Rebuild the submesh on the result Shape (compacted by the ctor)
+		auto mesh = MakeCompactView(srcMesh, *result, map, (u_int)offset);
+		mesh->SetName(single ? shapeName : shapeName + "i" + ToString(k));
+		mesh->SetShapeName(shapeName);
+		result->AddSubmesh(std::move(mesh));
+		offset += sub->GetVertices().Count();
 		++k;
 	}
 
