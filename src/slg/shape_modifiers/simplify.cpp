@@ -29,6 +29,7 @@
 #include <cmath> // for sqrt, round
 #include <functional>
 #include <span>
+#include <unordered_map>
 
 #include <oneapi/tbb.h>
 
@@ -504,6 +505,14 @@ public:
 	~Simplify() {
 	}
 
+	// Vertices that must be preserved (indexed like the source mesh's
+	// vertices): any collapse edge with a frozen endpoint is rejected
+	void SetFrozenVertices(const std::vector<char> &frozen) {
+		if (frozen.size() != GetVertexCount())
+			throw std::runtime_error("Simplify: frozen vertex mask size mismatch");
+		vertexFrozen.assign(frozen.begin(), frozen.end());
+	}
+
 	// The export: the final compaction and the mesh construction are
 	// fused. The surviving triangles and the surviving vertices are
 	// gathered straight into the output buffers - there is no
@@ -516,7 +525,9 @@ public:
 	// and the corner ids are remapped after the gather. The output is
 	// bit identical to a compaction followed by a copy: the gathers
 	// preserve the ascending source order
-	ShapeUPtr ExportExtMesh() {
+	// srcOfOutput (optional): srcOfOutput[newLocal] = source vertex index of
+	// the output row, i.e. the inverse of the compaction map
+	ShapeUPtr ExportExtMesh(std::vector<u_int> *srcOfOutput = nullptr) {
 		const double exportStartTime = WallClockTime();
 
 		const size_t triangleCount = GetTriangleCount();
@@ -564,6 +575,13 @@ public:
 		tbb::parallel_scan(tbb::blocked_range<size_t>(0, vertexCount, 16384),
 				vertexIndexScan);
 		const size_t vertexDst = vertexIndexScan.getCount();
+
+		if (srcOfOutput) {
+			srcOfOutput->assign(vertexDst, NULL_INDEX);
+			for (size_t v = 0; v < vertexCount; ++v)
+				if (vertexTcount[v])
+					(*srcOfOutput)[vertexTstart[v]] = (u_int)v;
+		}
 
 		// The surviving vertices gathered straight into the output
 		// buffers, one field at a time (the established compaction
@@ -1068,6 +1086,12 @@ private:
 					if (vertexBorder[i0] != vertexBorder[i1])
 						continue;
 				}
+
+				// Frozen check: an edge touching a frozen vertex (a
+				// point shared by several submeshes) is never a collapse
+				// candidate, whichever endpoint would move
+				if (!vertexFrozen.empty() && (vertexFrozen[i0] || vertexFrozen[i1]))
+					continue;
 
 				// A corner that can not improve the current minimum
 				// can never be recorded: this is the exact negation of
@@ -1884,6 +1908,10 @@ private:
 	ScalableVector<float> vertexAlpha;
 	// One byte per flag (same rationale as the triangle flags)
 	ScalableVector<unsigned char> vertexBorder;
+	// One byte per vertex: frozen vertices (e.g. points shared by several
+	// submeshes of a shape) are preserved -- any collapse edge touching a
+	// frozen endpoint is rejected. Empty = no constraint
+	ScalableVector<unsigned char> vertexFrozen;
 	ScalableVector<u_int> vertexTstart;
 	ScalableVector<u_int> vertexTcount;
 	ScalableVector<SymmetricMatrix> vertexQ;
@@ -1897,6 +1925,7 @@ private:
 		vertexCol.resize(count);
 		vertexAlpha.resize(count);
 		vertexBorder.resize(count);
+		vertexFrozen.assign(count, 0);
 		vertexTstart.resize(count);
 		vertexTcount.resize(count);
 		vertexQ.resize(count);
@@ -2122,6 +2151,11 @@ private:
 
 		// Border check
 		if (vertexBorder[i0] != vertexBorder[i1])
+			return false;
+
+		// Frozen check (hard enforcement: an edge touching a frozen vertex
+		// never collapses)
+		if (!vertexFrozen.empty() && (vertexFrozen[i0] || vertexFrozen[i1]))
 			return false;
 
 		// The collapse point is reconstructed from the choice recorded
@@ -4165,6 +4199,170 @@ SimplifyShape2::~SimplifyShape2() {
 
 ExtTriangleMeshUPtr SimplifyShape2::RefineImpl(SceneConstRef scene) {
 	return std::move(mesh);
+}
+
+// Vertex-level (shape-level) application, see simplify.h
+ShapeUPtr SimplifyShape2::ApplyToShape(
+	ShapeConstRef srcShape,
+	CameraConstPtr camera,
+	const float target,
+	const float edgeScreenSize,
+	const bool preserveBorder,
+	const std::string &resultName
+) {
+	SDL_LOG("SimplifyShape2 (shape-level): " << resultName
+		<< " with target " << target);
+
+	if (srcShape.GetSubmeshCount() == 0)
+		throw std::runtime_error("Simplify shape on an empty shape: " + resultName);
+	if ((edgeScreenSize > 0.f) && !camera)
+		throw std::runtime_error("The scene.GetCamera() must be defined in order to enable simplify edgescreensize option");
+
+	const double startTime = WallClockTime();
+
+	// Rebuild each submesh as a global-indexed view over the source Shape's
+	// canonical buffer. Note: sm.GetShape() is NOT necessarily the group
+	// Shape object (batch submeshes may reference an adopted payload
+	// sub-shape), but the vertex map always indexes the resolved group
+	// Shape's buffer -- that is the invariant RegisterMeshShape enforces
+	const auto &submeshes = srcShape.GetSubmeshes();
+	const size_t subCount = submeshes.size();
+	std::vector<ExtTriangleMeshUPtr> views(subCount);
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i)
+				views[i] = MakeGlobalView(submeshes[i].get(), srcShape);
+		});
+
+	// Group the submeshes by point-buffer storage, in order of first
+	// appearance (deterministic group numbering): each group has its own
+	// canonical buffer and its own cardinality/frozen computation
+	std::unordered_map<const void *, size_t> groupIndex;
+	std::vector<std::vector<size_t>> groupIndices;
+	for (size_t i = 0; i < subCount; ++i) {
+		const void *bufPtr = views[i]->GetVertexBuffer().Data();
+		auto it = groupIndex.find(bufPtr);
+		if (it == groupIndex.end()) {
+			groupIndex.emplace(bufPtr, groupIndices.size());
+			groupIndices.push_back({ i });
+		} else {
+			groupIndices[it->second].push_back(i);
+		}
+	}
+
+	struct GroupProc {
+		VertexBuffer newBuf;              // compacted canonical buffer (card > 0 kept)
+		std::vector<u_int> oldToNew;      // old canonical -> new canonical (NULL_INDEX = dropped)
+		std::vector<char> frozen;         // per old canonical index: card >= 2
+		size_t bufOffset = 0;             // offset of newBuf in the result buffer
+	};
+	std::vector<GroupProc> procs(groupIndices.size());
+	{
+		size_t g = 0;
+		size_t bufOffset = 0;
+		for (const auto &indices : groupIndices) {
+			GroupProc &proc = procs[g];
+			proc.bufOffset = bufOffset;
+			const VertexBuffer &buf = views[indices[0]]->GetVertexBuffer();
+			const size_t P = buf.Count();
+
+			// Cardinality of each canonical point: the number of submeshes
+			// of the group owning it. Scatter with atomics (the one allowed
+			// exception): the count is deterministic regardless of order
+			std::vector<std::atomic<u_int>> card(P);
+			for (size_t i = 0; i < P; ++i)
+				card[i].store(0, std::memory_order_relaxed);
+			tbb::parallel_for(tbb::blocked_range<size_t>(0, indices.size()),
+				[&](const tbb::blocked_range<size_t> &r) {
+					for (size_t s = r.begin(); s < r.end(); ++s) {
+						// The ORIGINAL submesh's map (the view's map is the
+						// identity by construction): local -> canonical
+						const auto &map = submeshes[indices[s]].get().GetVertexMap();
+						for (size_t l = 0; l < map.size(); ++l)
+							card[map[l]].fetch_add(1, std::memory_order_relaxed);
+					}
+				});
+
+			// Compaction of the canonical buffer: points with cardinality 0
+			// (owned by no submesh) are dropped; the rest keep a new index.
+			// The frozen mask marks the points shared by >= 2 submeshes
+			proc.oldToNew.assign(P, NULL_INDEX);
+			proc.frozen.assign(P, 0);
+			size_t newCount = 0;
+			for (size_t p = 0; p < P; ++p) {
+				const u_int c = card[p].load(std::memory_order_relaxed);
+				if (c == 0)
+					continue;  // sanity: unused canonical point
+				proc.oldToNew[p] = (u_int)newCount;
+				if (c >= 2)
+					proc.frozen[p] = 1;
+				++newCount;
+			}
+			proc.newBuf.Allocate(newCount);
+			const auto srcVerts = buf.GetObjects();
+			for (size_t p = 0; p < P; ++p)
+				if (proc.oldToNew[p] != NULL_INDEX)
+					proc.newBuf[proc.oldToNew[p]] = srcVerts[p];
+			bufOffset += newCount;
+			++g;
+		}
+	}
+
+	// The result Shape owns ONE canonical buffer: the concatenation of the
+	// per-group compacted buffers
+	size_t totalVerts = 0;
+	for (const auto &proc : procs)
+		totalVerts += proc.newBuf.Count();
+	VertexBuffer resultBuf(totalVerts);
+	for (const auto &proc : procs) {
+		const auto v = proc.newBuf.GetObjects();
+		for (size_t i = 0; i < v.size(); ++i)
+			resultBuf[proc.bufOffset + i] = v[i];
+	}
+	auto result = std::make_unique<Shape>(resultName, std::move(resultBuf));
+
+	// Simplify each submesh separately, in parallel. The engine runs on the
+	// global-indexed view (so the frozen mask is in canonical indices) and
+	// the frozen points are preserved. The export reports which source
+	// (view-local = old canonical) vertex each output row came from.
+	const bool single = subCount == 1;
+	std::vector<ExtTriangleMeshUPtr> resultMeshes(subCount);
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				ExtTriangleMesh &view = *views[i];
+				const GroupProc &proc = procs[groupIndex.at(view.GetVertexBuffer().Data())];
+
+				Simplify engine(view);
+				engine.SetFrozenVertices(proc.frozen);
+				const u_int targetCount = std::max(1u, Floor2UInt(
+					(float)view.GetTotalTriangleCount() * target));
+				engine.Decimate(targetCount, *camera, edgeScreenSize, preserveBorder);
+				std::vector<u_int> survivors;  // export-local -> old canonical
+				ShapeUPtr subShape = engine.ExportExtMesh(&survivors);
+				auto &subMesh = subShape->GetSubmeshes()[0].get();
+
+				// Compose: export-local -> old canonical -> new canonical (+ group offset)
+				const size_t n = subMesh.GetTotalVertexCount();
+				std::vector<u_int> map(n);
+				for (size_t l = 0; l < n; ++l) {
+					const u_int oldCanonical = survivors[l];
+					map[l] = (u_int)proc.bufOffset + proc.oldToNew[oldCanonical];
+				}
+				auto mesh = MakeCompactView(subMesh, *result, map);
+				mesh->SetName(single ? resultName : resultName + "i" + ToString(i));
+				mesh->SetShapeName(resultName);
+				resultMeshes[i] = std::move(mesh);
+			}
+		});
+
+	// Register the result submeshes serially, in source submesh order
+	for (auto &m : resultMeshes)
+		result->AddSubmesh(std::move(m));
+
+	SDL_LOG("SimplifyShape2 (shape-level): " << resultName << " done in "
+		<< (boost::format("%.3f") % (WallClockTime() - startTime)) << "secs");
+	return result;
 }
 
 } // namespace slg
