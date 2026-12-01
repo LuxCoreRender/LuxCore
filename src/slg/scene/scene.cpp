@@ -282,7 +282,20 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	assert(not shapeName.empty());
 	assert(shapeDefs.IsShapeDefined(shapeName));
 
+	// A registered mesh never owns its points directly: it always carries a
+	// vertex map into the Shape's canonical buffer, and every mapped index
+	// must be in range of that buffer
 	Shape &shape = shapeDefs.GetShape(shapeName);
+	if (!mesh.HasVertexMap() && mesh.GetTotalTriangleCount() > 0)
+		throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+			+ "' has no vertex map (a mesh never owns its points directly)");
+	const std::vector<u_int> &vertexMap = mesh.GetVertexMap();
+	const size_t shapeVertCount = shape.GetVertices().Count();
+	for (const u_int g : vertexMap)
+		if (g >= shapeVertCount)
+			throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+				+ "' vertex map index " + ToString(g) + " out of range of shape '"
+				+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
 	// Avoid double registration when a mesh is redefined
 	for (auto &sm : shape.GetSubmeshes())
 		if (&sm.get() == &mesh)
