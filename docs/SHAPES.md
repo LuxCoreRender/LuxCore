@@ -39,9 +39,9 @@ further split into three sub-categories, each with a distinct API
 
 | Sub-category | API | Sources | Result | Examples |
 | --- | --- | --- | --- | --- |
-| **Vertex-level** | static `XShape::ApplyToShape(srcShape, …)`, run **once** on the whole source Shape | one Shape | one Shape | `displacement`, `mergeondistance`, `tessellate`, `subdiv` (uniform, `maxedgescreensize <= 0`) |
+| **Vertex-level** | static `XShape::ApplyToShape(srcShape, …)`, run **once** on the whole source Shape | one Shape | one Shape | `displacement`, `mergeondistance`, `tessellate`, `subdiv` (uniform, `maxedgescreensize <= 0`), `simplify` (per-submesh in parallel, shared points preserved) |
 | **Group** | `GroupShape` built once and `Refine`d once | several Shapes (multi-source) | one Shape | `group` |
-| **Mesh-level** | per-submesh `createModifier(&submesh)` + `Refine()`, results grouped | one Shape | one Shape (or one per source submesh) | `pointiness`, `subdiv` (adaptive), `subdiv_old`, `harlequin`, `simplify_old`, `simplify`, `islandaov`, `randomtriangleaov`, `edgedetectoraov`, `bevel`, `cameraprojuv` |
+| **Mesh-level** | per-submesh `createModifier(&submesh)` + `Refine()`, results grouped | one Shape | one Shape (or one per source submesh) | `pointiness`, `subdiv` (adaptive), `subdiv_old`, `harlequin`, `simplify_old`, `islandaov`, `randomtriangleaov`, `edgedetectoraov`, `bevel`, `cameraprojuv` |
 
 Data-importing shapes (`mesh`, `inlinedmesh`, `strands`) are handled by the
 free helper `ParseDataImportingShape` (not a Scene method) and are **not**
