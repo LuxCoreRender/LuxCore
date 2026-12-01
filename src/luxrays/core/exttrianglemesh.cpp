@@ -136,8 +136,7 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::shared_ptr<Spectrum[]> mCols,
 	std::shared_ptr<float[]> mAlphas,
 	const float bRadius,
-	const std::string &shapeName,
-	bool compactVertices
+	const std::string &shapeName
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -147,12 +146,14 @@ ExtTriangleMesh::ExtTriangleMesh(
 	bevelBVHArrayNodes(nullptr)
 
 {
-	const auto vertCount = GetTotalVertexCount();
+	// The input arrays are still indexed by the Shape's (global) vertex
+	// indices at this point; Init() compacts everything through the map
+	const auto vertCount = shape.GetVertices().Count();
 	auto meshUVs = ExtMeshProp(mUVs, vertCount);
 	auto meshCols = ExtMeshProp(mCols, vertCount);
 	auto meshAlphas = ExtMeshProp(mAlphas, vertCount);
 
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
 }
 
 ExtTriangleMesh::ExtTriangleMesh(
@@ -162,8 +163,7 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::optional<std::span<UV>> mUVs,
 	std::optional<std::span<Spectrum>> mCols,
 	std::optional<std::span<float>> mAlphas,
-	const float bRadius,
-	bool compactVertices
+	const float bRadius
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -187,7 +187,26 @@ ExtTriangleMesh::ExtTriangleMesh(
 	auto meshCols = applySpan(mCols);
 	auto meshAlphas = applySpan(mAlphas);
 
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+}
+
+ExtTriangleMesh::ExtTriangleMesh(
+	const Shape &shape,
+	TriangleBuffer&& meshTris,
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas,
+	const float bRadius
+) :
+	Mesh(shape),
+	TriangleMesh(shape, std::move(meshTris)),
+	ExtMesh(shape, bRadius),
+	bevelCylinders(nullptr),
+	bevelBoundingCylinders(nullptr),
+	bevelBVHArrayNodes(nullptr)
+{
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
 }
 
 ExtTriangleMesh::ExtTriangleMesh(
@@ -198,7 +217,7 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::optional<ExtMeshProp<Spectrum>> meshCols,
 	std::optional<ExtMeshProp<float>> meshAlphas,
 	const float bRadius,
-	bool compactVertices
+	GlobalViewTag
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -207,15 +226,14 @@ ExtTriangleMesh::ExtTriangleMesh(
 	bevelBoundingCylinders(nullptr),
 	bevelBVHArrayNodes(nullptr)
 {
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	InitGlobalView(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
 }
 
-void ExtTriangleMesh::Init(
+void ExtTriangleMesh::InitProps(
 	NormalBuffer&& meshNormals,
 	std::optional<ExtMeshProp<UV>> meshUVs,
 	std::optional<ExtMeshProp<Spectrum>> meshCols,
-	std::optional<ExtMeshProp<float>> meshAlphas,
-	bool compactVertices
+	std::optional<ExtMeshProp<float>> meshAlphas
 ) {
 	if (meshUVs && (meshUVs->GetMaxLayerNumber() > EXTMESH_MAX_DATA_COUNT)) {
 		throw runtime_error(
@@ -248,9 +266,39 @@ void ExtTriangleMesh::Init(
 		cols = *meshCols;
 	if (meshAlphas)
 		alphas = *meshAlphas;
+}
 
-	if (compactVertices)
-		CompactVertexData();
+void ExtTriangleMesh::Init(
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas
+) {
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+
+	// A mesh always owns a vertex map: the per-vertex data is compacted
+	// through it even when the map turns out to be the identity
+	CompactVertexData();
+
+	Preprocess();
+}
+
+void ExtTriangleMesh::InitGlobalView(
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas
+) {
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+
+	// Identity vertex map over the canonical buffer: one row per canonical
+	// point (the per-vertex layers of the view are already canonical-sized,
+	// so nothing is compacted away)
+	const size_t P = GetShape().GetVertices().Count();
+	vertexMap.resize(P);
+	for (size_t i = 0; i < P; ++i)
+		vertexMap[i] = (u_int)i;
+	RebuildMappedVertices();
 
 	Preprocess();
 }
