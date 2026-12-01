@@ -305,21 +305,15 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	// buffer (e.g. after a topology-changing modifier) are displaced per
 	// buffer group. Normals/UVs are read from each group's first submesh.
 	const auto &submeshes = srcShape.GetSubmeshes();
-	// Submeshes that reference the shape's canonical buffer through a vertex
-	// map (compact storage) are rebuilt as transient global-indexed views
-	// sharing that buffer, so the per-buffer grouping below still sees one
-	// group per shape
+	// Each submesh is rebuilt as a transient global-indexed view sharing the
+	// shape's canonical buffer, so the per-buffer grouping below still sees
+	// one group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
 	for (std::size_t i = 0; i < submeshes.size(); ++i) {
 		auto &sm = submeshes[i].get();
-		auto view = sm.HasVertexMap() ? MakeGlobalView(sm, srcShape) : nullptr;
-		if (view) {
-			views.push_back(std::move(view));
-			work[i] = views.back().get();
-		} else {
-			work[i] = &sm;
-		}
+		views.push_back(MakeGlobalView(sm, srcShape));
+		work[i] = views.back().get();
 	}
 	std::unordered_map<const void *, std::vector<std::size_t>> groups;
 	for (std::size_t i = 0; i < work.size(); ++i)
@@ -348,18 +342,11 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 				throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
 			VertexBuffer localDisp = ComputeDisplacedVertices(sm, dispMap, params);
 			const auto localVerts = sm.GetVertices();
-			if (sm.HasVertexMap()) {
-				const auto &map = sm.GetVertexMap();
-				for (std::size_t l = 0; l < localDisp.Count(); ++l) {
-					const u_int g = map[l];
-					accum[g] += Vector(localDisp[l] - localVerts[l]);
-					++count[g];
-				}
-			} else {
-				for (std::size_t l = 0; l < localDisp.Count(); ++l) {
-					accum[l] += Vector(localDisp[l] - localVerts[l]);
-					++count[l];
-				}
+			const auto &map = sm.GetVertexMap();
+			for (std::size_t l = 0; l < localDisp.Count(); ++l) {
+				const u_int g = map[l];
+				accum[g] += Vector(localDisp[l] - localVerts[l]);
+				++count[g];
 			}
 		}
 		for (std::size_t g = 0; g < P; ++g)

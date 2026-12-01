@@ -1307,21 +1307,15 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	// modifiers): the submeshes of one object share the root buffer, but e.g.
 	// after another topology-changing modifier they may have their own.
 	const auto &submeshes = srcShape.GetSubmeshes();
-	// Submeshes that reference the shape's canonical buffer through a vertex
-	// map (compact storage) are rebuilt as transient global-indexed views
-	// sharing that buffer, so the per-buffer grouping below still sees one
-	// group per shape
+	// Each submesh is rebuilt as a transient global-indexed view sharing the
+	// shape's canonical buffer, so the per-buffer grouping below still sees
+	// one group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
 	for (size_t i = 0; i < submeshes.size(); ++i) {
 		auto &sm = submeshes[i].get();
-		auto view = sm.HasVertexMap() ? MakeGlobalView(sm, srcShape) : nullptr;
-		if (view) {
-			views.push_back(std::move(view));
-			work[i] = views.back().get();
-		} else {
-			work[i] = &sm;
-		}
+		views.push_back(MakeGlobalView(sm, srcShape));
+		work[i] = views.back().get();
 	}
 	std::unordered_map<const void *, std::vector<size_t>> groups;
 	for (size_t i = 0; i < work.size(); ++i)
