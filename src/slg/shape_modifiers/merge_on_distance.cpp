@@ -186,7 +186,7 @@ private:
 
 // Create a grid, ie give an origin point (or midPoint) and cell sizes on X, Y,
 // Z
-Grid ComputeGrid(const luxrays::Points points) {
+Grid ComputeGrid(const std::span<const luxrays::Point> points) {
 
 	auto numPoints = points.size();
 
@@ -288,7 +288,7 @@ using Partition = std::unordered_map<
 
 // Assign points to grid (do the partitioning)
 Partition AssignPointsToGrid(
-	const Grid& grid, const luxrays::Points points
+	const Grid& grid, const std::span<const luxrays::Point> points
 ) {
 	auto numPoints = points.size();
 
@@ -475,7 +475,7 @@ ClusterMap GroupPoints(const Partition& partition, size_t numPoints, u_int toler
 // - The merged points, in the form of clusters (map of vectors)
 //
 ClusterMap mergePoints(
-	const luxrays::Points points, size_t numPoints, u_int tolerance, bool importNormals
+	const std::span<const luxrays::Point> points, size_t numPoints, u_int tolerance, bool importNormals
 ) {
 
 	// Compute grid for spatial partitioning
@@ -507,9 +507,8 @@ struct WeldedData {
 	std::vector<size_t> pointMap;               // source vertex -> welded point
 };
 
-WeldedData ComputeWeldedData(const luxrays::VertexBuffer &vertices, u_int tolerance) {
-	const size_t numPoints = vertices.Count();
-	const auto srcPoints = vertices.GetObjects();
+WeldedData ComputeWeldedData(std::span<const luxrays::Point> srcPoints, u_int tolerance) {
+	const size_t numPoints = srcPoints.size();
 
 	ClusterMap clusterMap = mergePoints(srcPoints, numPoints, tolerance, false);
 
@@ -830,8 +829,9 @@ MergeOnDistanceShape::ApplyMergeOnDistance(
 ) {
 
 
-	// Get merged points
-	auto welded = ComputeWeldedData(srcMesh.GetVertexBuffer(), tolerance);
+	// Get merged points, computed over the mesh's own compacted (local)
+	// vertices: the triangles and per-vertex data are in local index space
+	auto welded = ComputeWeldedData(srcMesh.GetVertices(), tolerance);
 
 	auto dstShape = RecreateMesh(srcMesh, welded, importNormals);
 	auto &dstMesh = dstShape->GetSubmeshes()[0].get();
@@ -891,7 +891,7 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 	std::unordered_map<const void *, WeldedData> weldedPerGroup;
 	for (auto &[bufPtr, indices] : groups)
 		weldedPerGroup.emplace(bufPtr,
-			ComputeWeldedData(work[indices[0]]->GetVertexBuffer(), tolerance));
+			ComputeWeldedData(work[indices[0]]->GetVertices(), tolerance));
 
 	auto result = std::make_unique<luxrays::Shape>(resultName,
 		weldedPerGroup[work[0]->GetVertexBuffer().Data()].points);
