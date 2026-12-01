@@ -280,7 +280,20 @@ ExtTriangleMeshUPtr BuildSubdivEnvelope(
 	const auto siblings = CollectPointBufferSiblings(scene, srcMesh);
 	if (siblings.size() <= 1)
 		return nullptr;  // no sharing: subdivide the source directly
-	return BuildEnvelopeFromMeshes(siblings, cornerData);
+	// Registered submeshes store compacted local triangles + a vertex map
+	// into the shared canonical buffer: rebuild each sibling as a
+	// global-indexed view over that buffer before merging (the envelope
+	// merge below indexes per-point data by canonical point index)
+	std::vector<ExtTriangleMeshUPtr> views;
+	std::vector<const ExtTriangleMesh *> viewPtrs;
+	views.reserve(siblings.size());
+	viewPtrs.reserve(siblings.size());
+	const luxrays::Shape &shape = srcMesh.GetShape();
+	for (const auto *sm : siblings) {
+		views.push_back(luxrays::MakeGlobalView(*sm, shape));
+		viewPtrs.push_back(views.back().get());
+	}
+	return BuildEnvelopeFromMeshes(viewPtrs, cornerData);
 }
 
 //------------------------------------------------------------------------------
