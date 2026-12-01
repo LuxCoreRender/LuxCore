@@ -520,8 +520,10 @@ ShapeUPtr ExtTriangleMesh::CopyExt(
 	if (meshVertices.has_value()) {
 		vs = std::move(meshVertices.value());
 	} else {
-		vs.Allocate(GetTotalVertexCount());
-		vs.Set(GetVertexBuffer());
+		// The mesh's own compacted (local) vertices, NOT the Shape's
+		// canonical buffer: the triangles and per-vertex data of the mesh
+		// are in local index space, so the copy's buffer must be too
+		vs.Set(GetVertices());
 	}
 
 	TriangleBuffer ts;
