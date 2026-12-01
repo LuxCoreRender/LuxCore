@@ -219,6 +219,34 @@ luxrays::ShapeUPtr ApplyVertexModifiers(
 		);
 	}
 
+	// simplify (shape-level: each submesh simplified separately, in
+	// parallel, preserving the points shared by several submeshes)
+	if (shapeType == "simplify") {
+		const std::string sourceName = props.Get(
+			Property(propName + ".source")("")
+		).Get<std::string>();
+
+		if (!resolver.IsSourceShapeDefined(sourceName))
+			throw std::runtime_error("Unknown shape name in a simplify shape: " + shapeName);
+
+		const float target = props.Get(Property(propName + ".target")(.25f)).Get<double>();
+		const float edgeScreenSize = Clamp(
+			props.Get(Property(propName + ".edgescreensize")(0.0)).Get<double>(),
+			0.0,
+			1.0
+		);
+		const bool preserveBorder = props.Get(Property(propName + ".preserveborder")(false)).Get<bool>();
+
+		return SimplifyShape2::ApplyToShape(
+			resolver.GetSourceShape(sourceName),
+			CameraConstPtr(&scene.GetCamera()),
+			target,
+			edgeScreenSize,
+			preserveBorder,
+			shapeName
+		);
+	}
+
 	// subdiv (uniform path: Shape-level subdivision, i.e. no maxedgescreensize)
 	if (shapeType == "subdiv") {
 		const std::string sourceName = props.Get(
@@ -481,36 +509,9 @@ std::vector<ShapeModifierUPtr> ApplyMeshModifiers(
 				preserveBorder
 			));
 
-	} else if (shapeType == "simplify") {
-		const std::string sourceMeshName = props.Get(
-			Property(propName + ".source")("")
-		).Get<std::string>();
-		if (!resolver.IsSourceShapeDefined(sourceMeshName))
-			throw std::runtime_error(
-				"Unknown shape name in a simplify shape: " + shapeName
-			);
-
-		const float target = props.Get(
-			Property(propName + ".target")(.25f)
-		).Get<double>();
-		const float edgeScreenSize = Clamp(
-			props.Get(Property(propName + ".edgescreensize")(0.0)).Get<double>(),
-			0.0,
-			1.0
-		);
-		const bool preserveBorder = props.Get(
-			Property(propName + ".preserveborder")(false)
-		).Get<bool>();
-
-		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
-		for (auto &sm : srcShape.GetSubmeshes())
-			modifiers.push_back(std::make_unique<SimplifyShape2>(
-				CameraConstPtr(&scene.GetCamera()),
-				sm.get(),
-				target,
-				edgeScreenSize,
-				preserveBorder
-			));
+	// Note: "simplify" is NOT here -- it is a vertex-level modifier now
+	// (handled in ApplyVertexModifiers, preserving points shared by several
+	// submeshes). "simplify_old" stays mesh-level (deprecated).
 
 	} else if (shapeType == "islandaov") {
 
@@ -609,8 +610,9 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		return ApplyGroupModifier(scene, props, shapeName, propName, resolver);
 
 	// Vertex-level modifiers (displacement, merge on distance, tessellate,
-	// subdiv-uniform): applied ONCE on the source Shape.
-	if (shapeType == "displacement" || shapeType == "mergeondistance" || shapeType == "tessellate")
+	// subdiv-uniform, simplify): applied ONCE on the source Shape.
+	if (shapeType == "displacement" || shapeType == "mergeondistance" || shapeType == "tessellate"
+		|| shapeType == "simplify")
 		return ApplyVertexModifiers(scene, props, shapeName, shapeType, propName, resolver);
 
 	// Subdiv uniform path: Shape-level subdivision (subdiv applied ONCE on the
