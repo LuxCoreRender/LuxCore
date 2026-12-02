@@ -81,8 +81,15 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	size_t offset = 0;
 	for (const auto *m : siblings) {
 		const auto srcTris = m->GetTriangles();
-		for (size_t i = 0; i < srcTris.size(); ++i)
-			tris[offset + i] = srcTris[i];
+		// Views keep local triangle indices: remap to canonical through the
+		// view's vertex map
+		const auto &smap = m->GetVertexMap();
+		for (size_t i = 0; i < srcTris.size(); ++i) {
+			auto t = srcTris[i];
+			for (u_int c = 0; c < 3; ++c)
+				t.v[c] = smap[t.v[c]];
+			tris[offset + i] = t;
+		}
 
 		// Per-face material slot of this submesh (default 0)
 		const float defaultSlot = 0.f;
@@ -158,21 +165,22 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	// island (the rest is zero), so merge per point taking the first non-zero
 	// value across siblings (at seams one side's value is kept). Zero normals
 	// would otherwise produce NaN shading downstream.
-	const size_t numPoints = srcMesh.GetTotalVertexCount();
+	// The siblings are compact views (local rows + vertex map): scatter their
+	// rows to canonical indices through their maps.
+	const size_t numPoints = srcMesh.GetShape().GetVertices().Count();
 
 	NormalBuffer normals;
 	for (const auto *m : siblings) {
 		if (!m->HasNormals())
 			continue;
 		const auto n = m->GetNormals();
-		if (!normals) {
+		const auto &smap = m->GetVertexMap();
+		if (!normals)
 			normals.Allocate(numPoints);
-			for (size_t i = 0; i < numPoints; ++i)
-				normals[i] = n[i];
-		} else {
-			for (size_t i = 0; i < numPoints; ++i)
-				if (normals[i].LengthSquared() == 0.f && n[i].LengthSquared() > 0.f)
-					normals[i] = n[i];
+		for (size_t l = 0; l < smap.size(); ++l) {
+			const u_int c = smap[l];
+			if (normals[c].LengthSquared() == 0.f && n[l].LengthSquared() > 0.f)
+				normals[c] = n[l];
 		}
 	}
 
@@ -182,50 +190,45 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	luxrays::ExtMeshProp<float> alphas;
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
 		for (const auto *m : siblings) {
-			if (m->HasUVs(l) && !uvs.LayerHasValues(l)) {
+			const auto &smap = m->GetVertexMap();
+			if (m->HasUVs(l)) {
 				const auto layer = m->GetAllUVs().GetLayer(l);
-				auto merged = std::make_shared<luxrays::UV[]>(numPoints);
-				for (size_t i = 0; i < numPoints; ++i)
-					merged[i] = layer[i];
-				uvs.SetLayer(l, std::shared_ptr<luxrays::UV[]>(merged), numPoints);
-			}
-			if (m->HasColors(l) && !cols.LayerHasValues(l)) {
-				const auto layer = m->GetAllColors().GetLayer(l);
-				auto merged = std::make_shared<luxrays::Spectrum[]>(numPoints);
-				for (size_t i = 0; i < numPoints; ++i)
-					merged[i] = layer[i];
-				cols.SetLayer(l, std::shared_ptr<luxrays::Spectrum[]>(merged), numPoints);
-			}
-			if (m->HasAlphas(l) && !alphas.LayerHasValues(l)) {
-				const auto layer = m->GetAllAlphas().GetLayer(l);
-				auto merged = std::make_shared<float[]>(numPoints);
-				for (size_t i = 0; i < numPoints; ++i)
-					merged[i] = layer[i];
-				alphas.SetLayer(l, std::shared_ptr<float[]>(merged), numPoints);
-			}
-		}
-		// fill the points left at zero by the first sibling from the others
-		for (const auto *m : siblings) {
-			if (uvs.LayerHasValues(l) && m->HasUVs(l)) {
-				const auto layer = m->GetAllUVs().GetLayer(l);
+				if (!uvs.LayerHasValues(l)) {
+					auto merged = std::make_shared<luxrays::UV[]>(numPoints);
+					uvs.SetLayer(l, std::shared_ptr<luxrays::UV[]>(merged), numPoints);
+				}
 				auto cur = uvs.GetLayer(l);
-				for (size_t i = 0; i < numPoints; ++i)
-					if (cur[i].u == 0.f && cur[i].v == 0.f && (layer[i].u != 0.f || layer[i].v != 0.f))
-						cur[i] = layer[i];
+				for (size_t li = 0; li < smap.size(); ++li) {
+					const u_int c = smap[li];
+					if (cur[c].u == 0.f && cur[c].v == 0.f && (layer[li].u != 0.f || layer[li].v != 0.f))
+						cur[c] = layer[li];
+				}
 			}
-			if (cols.LayerHasValues(l) && m->HasColors(l)) {
+			if (m->HasColors(l)) {
 				const auto layer = m->GetAllColors().GetLayer(l);
+				if (!cols.LayerHasValues(l)) {
+					auto merged = std::make_shared<luxrays::Spectrum[]>(numPoints);
+					cols.SetLayer(l, std::shared_ptr<luxrays::Spectrum[]>(merged), numPoints);
+				}
 				auto cur = cols.GetLayer(l);
-				for (size_t i = 0; i < numPoints; ++i)
-					if (cur[i].Black() && !layer[i].Black())
-						cur[i] = layer[i];
+				for (size_t li = 0; li < smap.size(); ++li) {
+					const u_int c = smap[li];
+					if (cur[c].Black() && !layer[li].Black())
+						cur[c] = layer[li];
+				}
 			}
-			if (alphas.LayerHasValues(l) && m->HasAlphas(l)) {
+			if (m->HasAlphas(l)) {
 				const auto layer = m->GetAllAlphas().GetLayer(l);
+				if (!alphas.LayerHasValues(l)) {
+					auto merged = std::make_shared<float[]>(numPoints);
+					alphas.SetLayer(l, std::shared_ptr<float[]>(merged), numPoints);
+				}
 				auto cur = alphas.GetLayer(l);
-				for (size_t i = 0; i < numPoints; ++i)
-					if (cur[i] == 0.f && layer[i] != 0.f)
-						cur[i] = layer[i];
+				for (size_t li = 0; li < smap.size(); ++li) {
+					const u_int c = smap[li];
+					if (cur[c] == 0.f && layer[li] != 0.f)
+						cur[c] = layer[li];
+				}
 			}
 		}
 	}
@@ -235,21 +238,19 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	luxrays::ExtMeshProp<float> vertAOVs;
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
 		for (const auto *m : siblings) {
-			if (m->HasVertexAOV(l) && !vertAOVs.LayerHasValues(l)) {
-				const auto layer = m->GetVertexAOVs(l);
+			if (!m->HasVertexAOV(l))
+				continue;
+			const auto layer = m->GetVertexAOVs(l);
+			const auto &smap = m->GetVertexMap();
+			if (!vertAOVs.LayerHasValues(l)) {
 				auto merged = std::make_shared<float[]>(numPoints);
-				for (size_t i = 0; i < numPoints; ++i)
-					merged[i] = layer[i];
 				vertAOVs.SetLayer(l, merged, numPoints);
 			}
-		}
-		for (const auto *m : siblings) {
-			if (vertAOVs.LayerHasValues(l) && m->HasVertexAOV(l)) {
-				const auto layer = m->GetVertexAOVs(l);
-				auto cur = vertAOVs.GetLayer(l);
-				for (size_t i = 0; i < numPoints; ++i)
-					if (cur[i] == 0.f && layer[i] != 0.f)
-						cur[i] = layer[i];
+			auto cur = vertAOVs.GetLayer(l);
+			for (size_t li = 0; li < smap.size(); ++li) {
+				const u_int c = smap[li];
+				if (cur[c] == 0.f && layer[li] != 0.f)
+					cur[c] = layer[li];
 			}
 		}
 	}
@@ -281,9 +282,9 @@ ExtTriangleMeshUPtr BuildSubdivEnvelope(
 	if (siblings.size() <= 1)
 		return nullptr;  // no sharing: subdivide the source directly
 	// Registered submeshes store compacted local triangles + a vertex map
-	// into the shared canonical buffer: rebuild each sibling as a
-	// global-indexed view over that buffer before merging (the envelope
-	// merge below indexes per-point data by canonical point index)
+	// into the shared canonical buffer: rebuild each sibling as a light view
+	// on that shape (local data kept, map passthrough) before merging; the
+	// envelope merge below scatters per-point data through the view maps
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<const ExtTriangleMesh *> viewPtrs;
 	views.reserve(siblings.size());
@@ -320,20 +321,44 @@ void PropagateMaterialSlots(
 //------------------------------------------------------------------------------
 
 // Build a submesh from the kept triangles of a (subdivided) mesh, sharing
-// the vertex buffer. When per-corner data is given, the per-point varying
-// arrays (normals, UVs, colors, alphas) are rebuilt from the kept triangles'
-// own corners, so a point shared with another submesh (seam) gets this
-// submesh's value.
+// the vertex buffer. The result is COMPACTED (registered-mesh form): only the
+// points used by the kept triangles are stored (local rows + a local->canonical
+// vertex map), so the per-submesh cost is O(kept), not O(the Shape's canonical
+// point count). When per-corner data is given, the per-point varying arrays
+// (normals, UVs, colors, alphas) are rebuilt from the kept triangles' own
+// corners, so a point shared with another submesh (seam) gets this submesh's
+// value.
 static ExtTriangleMeshUPtr FilterByKeptTriangles(
 	const ExtTriangleMesh &mesh,
 	const std::vector<size_t> &kept,
 	const SubdivCornerData *corner
 ) {
 	const auto allTris = mesh.GetTriangles();
+	const size_t P = mesh.GetTotalVertexCount();
 
+	// Canonical points used by the kept triangles -> local->canonical map of
+	// the result (sorted by canonical index, so the result is deterministic)
+	std::vector<char> used(P, 0);
+	for (size_t k = 0; k < kept.size(); ++k)
+		for (u_int c = 0; c < 3; ++c)
+			used[allTris[kept[k]].v[c]] = 1;
+	std::vector<u_int> map;  // local -> canonical
+	std::vector<u_int> globalToLocal(P, NULL_INDEX);
+	for (size_t g = 0; g < P; ++g)
+		if (used[g]) {
+			globalToLocal[g] = (u_int)map.size();
+			map.push_back((u_int)g);
+		}
+	const size_t n = map.size();
+
+	// Triangles remapped to local indices
 	TriangleBuffer tris(kept.size());
-	for (size_t i = 0; i < kept.size(); ++i)
-		tris[i] = allTris[kept[i]];
+	for (size_t k = 0; k < kept.size(); ++k) {
+		auto t = allTris[kept[k]];
+		for (u_int c = 0; c < 3; ++c)
+			t.v[c] = globalToLocal[t.v[c]];
+		tris[k] = t;
+	}
 
 	// Subset all existing triangle AOV layers (incl. the material slots)
 	luxrays::ExtMeshProp<float> triAOVs;
@@ -347,84 +372,100 @@ static ExtTriangleMeshUPtr FilterByKeptTriangles(
 		triAOVs.SetLayer(l, subset, kept.size());
 	}
 
-	const size_t numPoints = mesh.GetTotalVertexCount();
-
 	// Normals: when the subdivided mesh carries per-corner normals, rebuild
 	// the per-point array from the corners of this slot's own triangles, so a
 	// point shared with another submesh across a shading discontinuity
 	// (crease / sharp edge, as split at Blender mesh import) gets this
-	// side's normal. Otherwise share the per-point array as-is (a copy
-	// shares the storage).
+	// side's normal. Otherwise gather the per-point array through the map.
 	NormalBuffer normals;
 	if (corner && !corner->normals.empty()) {
-		normals.Allocate(numPoints);
+		normals.Allocate(n);
 		if (mesh.HasNormals()) {
 			const auto src = mesh.GetNormals();
-			for (size_t i = 0; i < numPoints; ++i)
-				normals[i] = src[i];
+			for (size_t l = 0; l < n; ++l)
+				normals[l] = src[map[l]];
 		} else {
-			for (size_t i = 0; i < numPoints; ++i)
-				normals[i] = Normal(0.f, 0.f, 0.f);
+			for (size_t l = 0; l < n; ++l)
+				normals[l] = Normal(0.f, 0.f, 0.f);
 		}
 		for (size_t k = 0; k < kept.size(); ++k) {
 			const auto &t = allTris[kept[k]];
 			for (u_int c = 0; c < 3; ++c)
-				normals[t.v[c]] = corner->normals[3 * kept[k] + c];
+				normals[globalToLocal[t.v[c]]] = corner->normals[3 * kept[k] + c];
 		}
-	} else if (mesh.HasNormals())
-		normals = mesh.GetNormals();  // copy shares the storage
+	} else if (mesh.HasNormals()) {
+		const auto src = mesh.GetNormals();
+		normals.Allocate(n);
+		for (size_t l = 0; l < n; ++l)
+			normals[l] = src[map[l]];
+	}
 
-	// Per-vertex varying data (UVs, colors, alphas): when the subdivided mesh
-	// carries per-corner data, rebuild the per-point arrays from the corners of
-	// this slot's own triangles, so a point shared with another submesh (seam)
-	// gets this submesh's value. Otherwise share the arrays as-is (a copy
-	// shares the storage): the data is per-point, not per-triangle.
+	// Per-vertex varying data (UVs, colors, alphas): same as the normals,
+	// per-corner rebuild when corner data is available, otherwise gather
+	// through the map
 	luxrays::ExtMeshProp<luxrays::UV> uvs;
 	luxrays::ExtMeshProp<luxrays::Spectrum> cols;
 	luxrays::ExtMeshProp<float> alphas;
-	if (corner) {
-		for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
-			if (l < corner->uvLayers.size() && !corner->uvLayers[l].empty()) {
-				auto arr = std::make_shared<luxrays::UV[]>(numPoints);
-				for (size_t k = 0; k < kept.size(); ++k) {
-					const auto &t = allTris[kept[k]];
-					for (u_int c = 0; c < 3; ++c)
-						arr[t.v[c]] = corner->uvLayers[l][3 * kept[k] + c];
-				}
-				uvs.SetLayer(l, arr, numPoints);
+	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
+		if (corner && l < corner->uvLayers.size() && !corner->uvLayers[l].empty()) {
+			auto arr = std::make_shared<luxrays::UV[]>(n);
+			for (size_t k = 0; k < kept.size(); ++k) {
+				const auto &t = allTris[kept[k]];
+				for (u_int c = 0; c < 3; ++c)
+					arr[globalToLocal[t.v[c]]] = corner->uvLayers[l][3 * kept[k] + c];
 			}
-			if (l < corner->colorLayers.size() && !corner->colorLayers[l].empty()) {
-				auto arr = std::make_shared<luxrays::Spectrum[]>(numPoints);
-				for (size_t k = 0; k < kept.size(); ++k) {
-					const auto &t = allTris[kept[k]];
-					for (u_int c = 0; c < 3; ++c)
-						arr[t.v[c]] = corner->colorLayers[l][3 * kept[k] + c];
-				}
-				cols.SetLayer(l, arr, numPoints);
-			}
-			if (l < corner->alphaLayers.size() && !corner->alphaLayers[l].empty()) {
-				auto arr = std::make_shared<float[]>(numPoints);
-				for (size_t k = 0; k < kept.size(); ++k) {
-					const auto &t = allTris[kept[k]];
-					for (u_int c = 0; c < 3; ++c)
-						arr[t.v[c]] = corner->alphaLayers[l][3 * kept[k] + c];
-				}
-				alphas.SetLayer(l, arr, numPoints);
-			}
+			uvs.SetLayer(l, arr, n);
+		} else if (mesh.HasUVs(l)) {
+			const auto src = mesh.GetAllUVs().GetLayer(l);
+			auto arr = std::make_shared<luxrays::UV[]>(n);
+			for (size_t li = 0; li < n; ++li)
+				arr[li] = src[map[li]];
+			uvs.SetLayer(l, arr, n);
 		}
-	} else {
-		uvs = mesh.GetAllUVs();
-		cols = mesh.GetAllColors();
-		alphas = mesh.GetAllAlphas();
+		if (corner && l < corner->colorLayers.size() && !corner->colorLayers[l].empty()) {
+			auto arr = std::make_shared<luxrays::Spectrum[]>(n);
+			for (size_t k = 0; k < kept.size(); ++k) {
+				const auto &t = allTris[kept[k]];
+				for (u_int c = 0; c < 3; ++c)
+					arr[globalToLocal[t.v[c]]] = corner->colorLayers[l][3 * kept[k] + c];
+			}
+			cols.SetLayer(l, arr, n);
+		} else if (mesh.HasColors(l)) {
+			const auto src = mesh.GetAllColors().GetLayer(l);
+			auto arr = std::make_shared<luxrays::Spectrum[]>(n);
+			for (size_t li = 0; li < n; ++li)
+				arr[li] = src[map[li]];
+			cols.SetLayer(l, arr, n);
+		}
+		if (corner && l < corner->alphaLayers.size() && !corner->alphaLayers[l].empty()) {
+			auto arr = std::make_shared<float[]>(n);
+			for (size_t k = 0; k < kept.size(); ++k) {
+				const auto &t = allTris[kept[k]];
+				for (u_int c = 0; c < 3; ++c)
+					arr[globalToLocal[t.v[c]]] = corner->alphaLayers[l][3 * kept[k] + c];
+			}
+			alphas.SetLayer(l, arr, n);
+		} else if (mesh.HasAlphas(l)) {
+			const auto src = mesh.GetAllAlphas().GetLayer(l);
+			auto arr = std::make_shared<float[]>(n);
+			for (size_t li = 0; li < n; ++li)
+				arr[li] = src[map[li]];
+			alphas.SetLayer(l, arr, n);
+		}
 	}
 
+	// Local-data ctor: the arrays are already local-sized, the map is kept
+	// as-is, only the mapped positions are materialized (n rows)
 	auto filtered = std::make_unique<ExtTriangleMesh>(
 		mesh.GetShape(),  // share the point storage
 		std::move(tris),
 		std::move(normals),
 		uvs,
 		cols,
-		alphas
+		alphas,
+		mesh.GetBevelRadius(),
+		ExtTriangleMesh::LocalDataTag(),
+		std::move(map)
 	);
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l)
 		if (triAOVs.LayerHasValues(l))

@@ -143,12 +143,12 @@ luxrays::ShapeUPtr CreateInlinedShape(
 );
 
 
-// Rebuild a submesh into a global-indexed mesh on the Shape (sharing its
-// canonical vertex buffer): local triangles + vertex map, attribute arrays sized
-// countVertices, attribute layers expanded to the canonical point count.
-// Transient working view for shape modifiers; carries an identity vertex map
-// over the canonical buffer (one row per canonical point) so sibling views can
-// be merged index-by-index.
+// Rebuild a submesh on the Shape (sharing its canonical vertex buffer) as a
+// light transient working view for shape modifiers: keeps the submesh's local
+// triangles/attributes (shared storage) and its local->canonical vertex map,
+// materializing only the mapped positions (O(own vertex count)). The view's
+// vertex indices stay local; translate through GetVertexMap() for canonical
+// indices.
 luxrays::ExtTriangleMeshUPtr MakeGlobalView(
 	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape
 );

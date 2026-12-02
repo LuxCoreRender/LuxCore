@@ -217,7 +217,8 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::optional<ExtMeshProp<Spectrum>> meshCols,
 	std::optional<ExtMeshProp<float>> meshAlphas,
 	const float bRadius,
-	GlobalViewTag
+	LocalDataTag,
+	std::vector<u_int>&& map
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -226,7 +227,15 @@ ExtTriangleMesh::ExtTriangleMesh(
 	bevelBoundingCylinders(nullptr),
 	bevelBVHArrayNodes(nullptr)
 {
-	InitGlobalView(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+
+	// The triangles and per-vertex arrays are already local: keep the given
+	// local->canonical map as-is and materialize only the mapped positions
+	// (one row per local vertex)
+	vertexMap = std::move(map);
+	RebuildMappedVertices();
+
+	Preprocess();
 }
 
 void ExtTriangleMesh::InitProps(
@@ -279,26 +288,6 @@ void ExtTriangleMesh::Init(
 	// A mesh always owns a vertex map: the per-vertex data is compacted
 	// through it even when the map turns out to be the identity
 	CompactVertexData();
-
-	Preprocess();
-}
-
-void ExtTriangleMesh::InitGlobalView(
-	NormalBuffer&& meshNormals,
-	std::optional<ExtMeshProp<UV>> meshUVs,
-	std::optional<ExtMeshProp<Spectrum>> meshCols,
-	std::optional<ExtMeshProp<float>> meshAlphas
-) {
-	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
-
-	// Identity vertex map over the canonical buffer: one row per canonical
-	// point (the per-vertex layers of the view are already canonical-sized,
-	// so nothing is compacted away)
-	const size_t P = GetShape().GetVertices().Count();
-	vertexMap.resize(P);
-	for (size_t i = 0; i < P; ++i)
-		vertexMap[i] = (u_int)i;
-	RebuildMappedVertices();
 
 	Preprocess();
 }

@@ -168,13 +168,13 @@ public:
 		std::optional<ExtMeshProp<float>> meshAlphas,
 		const float bRadius = 0.f
 	);
-	// Tag for the transient global-indexed views built by MakeGlobalView:
-	// the view gets an identity vertex map over the Shape's canonical buffer
-	// (one row per canonical point, even for points its triangles do not
-	// reference) and skips compaction, so sibling views can be merged
-	// index-by-index over the canonical point count. The "always a vertex
-	// map" rule still holds (the identity map).
-	struct GlobalViewTag { };
+	// Tag for views built from already-local data with an explicit
+	// local->canonical vertex map (built by MakeGlobalView): no compaction is
+	// run (the triangles and per-vertex arrays are already local-sized), only
+	// the mapped positions are materialized (one row per local vertex), so a
+	// view costs O(its own vertex count), not O(the Shape's canonical count).
+	// The "always a vertex map" rule still holds.
+	struct LocalDataTag { };
 	ExtTriangleMesh(
 		const Shape &shape,
 		TriangleBuffer&& meshTris,
@@ -183,7 +183,8 @@ public:
 		std::optional<ExtMeshProp<Spectrum>> meshCols,
 		std::optional<ExtMeshProp<float>> meshAlphas,
 		const float bRadius,
-		GlobalViewTag
+		LocalDataTag,
+		std::vector<u_int>&& vertexMap
 	);
 	~ExtTriangleMesh() { };
 	void Delete() override;
@@ -453,15 +454,6 @@ public:
 		std::optional<ExtMeshProp<Spectrum>> meshCols,
 		std::optional<ExtMeshProp<float>> meshAlphas
 	);
-	// Global-view init (GlobalViewTag): identity vertex map over the
-	// canonical buffer, no compaction
-	void InitGlobalView(
-		NormalBuffer&& meshNormals,
-		std::optional<ExtMeshProp<UV>> meshUVs,
-		std::optional<ExtMeshProp<Spectrum>> meshCols,
-		std::optional<ExtMeshProp<float>> meshAlphas
-	);
-
 	void Preprocess();
 	void PreprocessBevel();
 

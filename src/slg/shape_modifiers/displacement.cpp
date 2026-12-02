@@ -305,9 +305,9 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	// buffer (e.g. after a topology-changing modifier) are displaced per
 	// buffer group. Normals/UVs are read from each group's first submesh.
 	const auto &submeshes = srcShape.GetSubmeshes();
-	// Each submesh is rebuilt as a transient global-indexed view sharing the
-	// shape's canonical buffer, so the per-buffer grouping below still sees
-	// one group per shape
+	// Each submesh is rebuilt as a transient light view on the shape (sharing
+	// its canonical buffer, local data + map kept), so the per-buffer grouping
+	// below still sees one group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
 	for (std::size_t i = 0; i < submeshes.size(); ++i) {
@@ -360,21 +360,18 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	const bool single = work.size() == 1;
 	u_int k = 0;
 	for (std::size_t wi = 0; wi < work.size(); ++wi) {
-		ExtTriangleMesh &m = *work[wi];
-		const VertexBuffer &newVertices = displacedPerGroup[m.GetVertexBuffer().Data()];
-		auto subShape = m.Copy(
-			VertexBuffer(newVertices),  // copy: shares the displaced buffer storage
-			std::nullopt,
-			params.normalSmooth ? std::optional<NormalBuffer>(NormalBuffer()) : std::nullopt,
-			std::nullopt,
-			std::nullopt,
-			std::nullopt
-		);
-		auto &mesh = subShape->GetSubmeshes()[0].get();
+		ExtTriangleMesh &sm = submeshes[wi].get();
+		const VertexBuffer &newVertices = displacedPerGroup[work[wi]->GetVertexBuffer().Data()];
+		// The sub-shape owns the displaced buffer (a Buffer copy shares the
+		// storage); the mesh is rebuilt COMPACTED on it through the submesh's
+		// own vertex map, so the result costs O(its own vertex count)
+		auto subShape = std::make_unique<Shape>(sm.GetName(), VertexBuffer(newVertices));
+		auto mesh = MakeCompactView(sm, *subShape, sm.GetVertexMap());
 		if (params.normalSmooth)
-			mesh.ComputeNormals();
-		mesh.SetName(single ? resultName : resultName + "i" + ToString(k));
-		mesh.SetShapeName(resultName);
+			mesh->ComputeNormals();
+		mesh->SetName(single ? resultName : resultName + "i" + ToString(k));
+		mesh->SetShapeName(resultName);
+		subShape->AddSubmesh(std::move(mesh));
 		// Adopt the whole sub-shape: the mesh becomes a submesh of the result
 		// and the sub-shape is kept alive (the mesh references it)
 		result->AddSubshape(std::move(subShape));

@@ -4220,11 +4220,12 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 
 	const double startTime = WallClockTime();
 
-	// Rebuild each submesh as a global-indexed view over the source Shape's
-	// canonical buffer. Note: sm.GetShape() is NOT necessarily the group
-	// Shape object (batch submeshes may reference an adopted payload
-	// sub-shape), but the vertex map always indexes the resolved group
-	// Shape's buffer -- that is the invariant RegisterMeshShape enforces
+	// Rebuild each submesh as a light view on the source Shape (sharing its
+	// canonical buffer, local data + map kept, O(own vertex count)). Note:
+	// sm.GetShape() is NOT necessarily the group Shape object (batch submeshes
+	// may reference an adopted payload sub-shape), but the vertex map always
+	// indexes the resolved group Shape's buffer -- that is the invariant
+	// RegisterMeshShape enforces
 	const auto &submeshes = srcShape.GetSubmeshes();
 	const size_t subCount = submeshes.size();
 	std::vector<ExtTriangleMeshUPtr> views(subCount);
@@ -4322,9 +4323,9 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 	auto result = std::make_unique<Shape>(resultName, std::move(resultBuf));
 
 	// Simplify each submesh separately, in parallel. The engine runs on the
-	// global-indexed view (so the frozen mask is in canonical indices) and
-	// the frozen points are preserved. The export reports which source
-	// (view-local = old canonical) vertex each output row came from.
+	// light view (local vertex indices); the frozen mask is canonical, so it
+	// is translated to view-local through the view's vertex map, and the
+	// export's survivors (view-local) are translated back to old canonical.
 	const bool single = subCount == 1;
 	std::vector<ExtTriangleMeshUPtr> resultMeshes(subCount);
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
@@ -4332,21 +4333,28 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 			for (size_t i = r.begin(); i < r.end(); ++i) {
 				ExtTriangleMesh &view = *views[i];
 				const GroupProc &proc = procs[groupIndex.at(view.GetVertexBuffer().Data())];
+				const auto &viewMap = view.GetVertexMap();  // view-local -> old canonical
+
+				// Frozen mask in view-local indices
+				std::vector<char> frozenLocal(viewMap.size());
+				for (size_t l = 0; l < viewMap.size(); ++l)
+					frozenLocal[l] = proc.frozen[viewMap[l]];
 
 				Simplify engine(view);
-				engine.SetFrozenVertices(proc.frozen);
+				engine.SetFrozenVertices(frozenLocal);
 				const u_int targetCount = std::max(1u, Floor2UInt(
 					(float)view.GetTotalTriangleCount() * target));
 				engine.Decimate(targetCount, *camera, edgeScreenSize, preserveBorder);
-				std::vector<u_int> survivors;  // export-local -> old canonical
+				std::vector<u_int> survivors;  // export-local -> view-local
 				ShapeUPtr subShape = engine.ExportExtMesh(&survivors);
 				auto &subMesh = subShape->GetSubmeshes()[0].get();
 
-				// Compose: export-local -> old canonical -> new canonical (+ group offset)
+				// Compose: export-local -> view-local -> old canonical -> new
+				// canonical (+ group offset)
 				const size_t n = subMesh.GetTotalVertexCount();
 				std::vector<u_int> map(n);
 				for (size_t l = 0; l < n; ++l) {
-					const u_int oldCanonical = survivors[l];
+					const u_int oldCanonical = viewMap[survivors[l]];
 					map[l] = (u_int)proc.bufOffset + proc.oldToNew[oldCanonical];
 				}
 				auto mesh = MakeCompactView(subMesh, *result, map);

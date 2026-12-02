@@ -571,6 +571,13 @@ luxrays::ShapeUPtr RecreateMesh(
 	const size_t numNewPoints = clusters.size();
 	const auto &pointMap = welded.pointMap;
 
+	// The source may be a compact view (local indices + vertex map): the
+	// welded data is in canonical indices, so translate through the map
+	const auto &smap = srcMesh.GetVertexMap();  // local -> canonical
+	std::vector<size_t> canonToLocal(srcMesh.GetShape().GetVertices().Count(), 0);
+	for (size_t l = 0; l < smap.size(); ++l)
+		canonToLocal[smap[l]] = l;
+
 	// Allocate mesh data structures
 	// Points: share the welded buffer
 	luxrays::VertexBuffer newPoints = welded.points;
@@ -640,8 +647,8 @@ luxrays::ShapeUPtr RecreateMesh(
 						cluster.cend(),
 						luxrays::Normal(0, 0, 0),
 						std::plus{},
-						[&srcNormals](auto idx) -> luxrays::Normal {
-							return srcNormals[idx];
+						[&srcNormals, &canonToLocal](auto idx) -> luxrays::Normal {
+							return srcNormals[canonToLocal[idx]];
 						}
 					) / cluster_size;
 					const float newNormalLength = newNormal.Length();
@@ -660,8 +667,8 @@ luxrays::ShapeUPtr RecreateMesh(
 							cluster.cend(),
 							luxrays::UV(0, 0),
 							std::plus{},
-							[&srcUVs, &i](auto idx) -> luxrays::UV {
-								return srcUVs[i][idx];
+							[&srcUVs, &i, &canonToLocal](auto idx) -> luxrays::UV {
+								return srcUVs[i][canonToLocal[idx]];
 							}
 						) / cluster_size;
 						newUVs[i].get()[newIdx] = newUV;
@@ -677,8 +684,8 @@ luxrays::ShapeUPtr RecreateMesh(
 							cluster.cend(),
 							luxrays::Spectrum(0, 0, 0),
 							std::plus{},
-							[&srcColors, &i](auto idx) -> luxrays::Spectrum {
-								return srcColors[i][idx];
+							[&srcColors, &i, &canonToLocal](auto idx) -> luxrays::Spectrum {
+								return srcColors[i][canonToLocal[idx]];
 							}
 						) / cluster_size;
 						newColorsPtr[newIdx] = newColor;
@@ -694,8 +701,8 @@ luxrays::ShapeUPtr RecreateMesh(
 							cluster.cend(),
 							0.f,
 							std::plus{},
-							[&srcAlphas, &i](auto idx) -> float {
-								return srcAlphas[i][idx];
+							[&srcAlphas, &i, &canonToLocal](auto idx) -> float {
+								return srcAlphas[i][canonToLocal[idx]];
 							}
 						) / cluster_size;
 						newAlphasPtr[newIdx] = newAlpha;
@@ -711,8 +718,8 @@ luxrays::ShapeUPtr RecreateMesh(
 							cluster.cend(),
 							0.f,
 							std::plus{},
-							[&srcVertexAOVs, &i](auto idx) -> float {
-								return srcVertexAOVs[i][idx];
+							[&srcVertexAOVs, &i, &canonToLocal](auto idx) -> float {
+								return srcVertexAOVs[i][canonToLocal[idx]];
 							}
 						) / cluster_size;
 						newVertexAOVsPtr[newIdx] = newVertexAOV;
@@ -734,9 +741,9 @@ luxrays::ShapeUPtr RecreateMesh(
 			for (size_t i = r.begin(); i != r.end(); ++i) {
 				const auto& oldTriangle = oldTriangles[i];
 				auto newTriangle = luxrays::Triangle(
-					pointMap[oldTriangle.v[0]],
-					pointMap[oldTriangle.v[1]],
-					pointMap[oldTriangle.v[2]]
+					pointMap[smap[oldTriangle.v[0]]],
+					pointMap[smap[oldTriangle.v[1]]],
+					pointMap[smap[oldTriangle.v[2]]]
 				);
 				newTriangles[i] = newTriangle;
 			}
@@ -829,9 +836,11 @@ MergeOnDistanceShape::ApplyMergeOnDistance(
 ) {
 
 
-	// Get merged points, computed over the mesh's own compacted (local)
-	// vertices: the triangles and per-vertex data are in local index space
-	auto welded = ComputeWeldedData(srcMesh.GetVertices(), tolerance);
+	// Get merged points, computed over the Shape's canonical buffer: the
+	// point map is then in canonical space and RecreateMesh translates it
+	// through the mesh's vertex map (the triangles and per-vertex data are
+	// in local index space)
+	auto welded = ComputeWeldedData(srcMesh.GetShape().GetVertices().GetObjects(), tolerance);
 
 	auto dstShape = RecreateMesh(srcMesh, welded, importNormals);
 	auto &dstMesh = dstShape->GetSubmeshes()[0].get();
@@ -874,9 +883,9 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 	// buffer and share the welded buffer, so shared edges stay welded.
 	// Submeshes with their own buffer are merged per buffer group.
 	const auto &submeshes = srcShape.GetSubmeshes();
-	// Each submesh is rebuilt as a transient global-indexed view sharing the
-	// shape's canonical buffer, so the per-buffer grouping below still sees
-	// one group per shape
+	// Each submesh is rebuilt as a transient light view on the shape (sharing
+	// its canonical buffer, local data + map kept), so the per-buffer grouping
+	// below still sees one group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
 	for (size_t i = 0; i < submeshes.size(); ++i) {
@@ -890,8 +899,10 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 
 	std::unordered_map<const void *, WeldedData> weldedPerGroup;
 	for (auto &[bufPtr, indices] : groups)
+		// Weld over the group's canonical buffer (the views are compact:
+		// their GetVertices() is local), not over a single view's rows
 		weldedPerGroup.emplace(bufPtr,
-			ComputeWeldedData(work[indices[0]]->GetVertices(), tolerance));
+			ComputeWeldedData(work[indices[0]]->GetShape().GetVertices().GetObjects(), tolerance));
 
 	auto result = std::make_unique<luxrays::Shape>(resultName,
 		weldedPerGroup[work[0]->GetVertexBuffer().Data()].points);
