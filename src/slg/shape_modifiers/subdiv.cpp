@@ -1307,9 +1307,9 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	// modifiers): the submeshes of one object share the root buffer, but e.g.
 	// after another topology-changing modifier they may have their own.
 	const auto &submeshes = srcShape.GetSubmeshes();
-	// Each submesh is rebuilt as a transient global-indexed view sharing the
-	// shape's canonical buffer, so the per-buffer grouping below still sees
-	// one group per shape
+	// Each submesh is rebuilt as a transient light view on the shape (sharing
+	// its canonical buffer, local data + map kept), so the per-buffer grouping
+	// below still sees one group per shape
 	std::vector<ExtTriangleMeshUPtr> views;
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
 	for (size_t i = 0; i < submeshes.size(); ++i) {
