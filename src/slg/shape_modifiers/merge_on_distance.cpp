@@ -886,13 +886,16 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 	// Each submesh is rebuilt as a transient light view on the shape (sharing
 	// its canonical buffer, local data + map kept), so the per-buffer grouping
 	// below still sees one group per shape
-	std::vector<ExtTriangleMeshUPtr> views;
+	std::vector<ExtTriangleMeshUPtr> views(submeshes.size());
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
-	for (size_t i = 0; i < submeshes.size(); ++i) {
-		auto &sm = submeshes[i].get();
-		views.push_back(MakeGlobalView(sm, srcShape));
-		work[i] = views.back().get();
-	}
+	// Disjoint slots: each iteration writes only views[i]/work[i]
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, submeshes.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				views[i] = MakeGlobalView(submeshes[i].get(), srcShape);
+				work[i] = views[i].get();
+			}
+		});
 	std::unordered_map<const void *, std::vector<size_t>> groups;
 	for (size_t i = 0; i < work.size(); ++i)
 		groups[work[i]->GetVertexBuffer().Data()].push_back(i);
@@ -907,16 +910,21 @@ luxrays::ShapeUPtr MergeOnDistanceShape::ApplyToShape(
 	auto result = std::make_unique<luxrays::Shape>(resultName,
 		weldedPerGroup[work[0]->GetVertexBuffer().Data()].points);
 	const bool single = work.size() == 1;
-	u_int k = 0;
-	for (size_t wi = 0; wi < work.size(); ++wi) {
-		auto subShape = RecreateMesh(*work[wi], weldedPerGroup[work[wi]->GetVertexBuffer().Data()], importNormals);
-		auto &mesh = subShape->GetSubmeshes()[0].get();
-		mesh.SetName(single ? resultName : resultName + "i" + luxrays::ToString(k));
-		mesh.SetShapeName(resultName);
+	// Assembly (parallel, disjoint slots; adoption stays serial and ordered)
+	std::vector<luxrays::ShapeUPtr> subShapes(work.size());
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, work.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t wi = r.begin(); wi < r.end(); ++wi) {
+				auto subShape = RecreateMesh(*work[wi], weldedPerGroup[work[wi]->GetVertexBuffer().Data()], importNormals);
+				auto &mesh = subShape->GetSubmeshes()[0].get();
+				mesh.SetName(single ? resultName : resultName + "i" + luxrays::ToString(wi));
+				mesh.SetShapeName(resultName);
+				subShapes[wi] = std::move(subShape);
+			}
+		});
+	for (auto &subShape : subShapes)
 		// Adopt the whole sub-shape (keeps the mesh's Shape alive)
 		result->AddSubshape(std::move(subShape));
-		++k;
-	}
 
 	SDL_LOG(
 		"Merge On Distance - Reduced from "

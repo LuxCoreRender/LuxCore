@@ -108,13 +108,16 @@ ShapeUPtr TessellateShape::ApplyToShape(
 	// Each submesh is rebuilt as a transient light view on the shape (sharing
 	// its canonical buffer, local data + map kept), so the per-buffer grouping
 	// below still sees one group per shape
-	std::vector<ExtTriangleMeshUPtr> views;
+	std::vector<ExtTriangleMeshUPtr> views(submeshes.size());
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
-	for (size_t i = 0; i < submeshes.size(); ++i) {
-		auto &sm = submeshes[i].get();
-		views.push_back(MakeGlobalView(sm, srcShape));
-		work[i] = views.back().get();
-	}
+	// Disjoint slots: each iteration writes only views[i]/work[i]
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, submeshes.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				views[i] = MakeGlobalView(submeshes[i].get(), srcShape);
+				work[i] = views[i].get();
+			}
+		});
 	std::unordered_map<const void *, std::vector<size_t>> groups;
 	for (size_t i = 0; i < work.size(); ++i)
 		groups[work[i]->GetVertexBuffer().Data()].push_back(i);
@@ -164,43 +167,52 @@ ShapeUPtr TessellateShape::ApplyToShape(
 	// triangles and the per-triangle AOVs are sliced.
 	const bool single = work.size() == 1;
 	std::vector<ExtTriangleMeshUPtr> resultMeshes(work.size());
+	// Per-submesh (group, position within the group) lookup, built serially
+	// (cheap); the resplit below then runs in parallel with each iteration
+	// writing only resultMeshes[gi] and reading the shared tessellated mesh
+	std::vector<std::pair<const GroupData *, size_t>> perSubmesh(work.size());
 	for (const auto &[bufPtr, indices] : groups) {
 		const GroupData &g = perGroup[bufPtr];
-		const auto srcTris = g.tess->GetTriangles();
-		const u_int numPoints = g.tess->GetTotalVertexCount();
-		for (size_t li = 0; li < indices.size(); ++li) {
-			const size_t gi = indices[li];
-			const auto [f0, f1] = g.ranges[li];
-			const size_t triCount = (f1 - f0) * NN;
+		for (size_t li = 0; li < indices.size(); ++li)
+			perSubmesh[indices[li]] = { &g, li };
+	}
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, work.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t gi = r.begin(); gi < r.end(); ++gi) {
+				const auto [g, li] = perSubmesh[gi];
+				const auto srcTris = g->tess->GetTriangles();
+				const u_int numPoints = g->tess->GetTotalVertexCount();
+				const auto [f0, f1] = g->ranges[li];
+				const size_t triCount = (f1 - f0) * NN;
 
 			TriangleBuffer slice(srcTris.subspan(f0 * NN, triCount));
 			auto mesh = std::make_unique<ExtTriangleMesh>(
 				*result,  // the result submeshes share the result Shape's buffer
 				std::move(slice),
-				NormalBuffer(g.tess->GetNormals()),
-				std::optional<ExtMeshProp<UV>>(g.tess->GetAllUVs()),
-				std::optional<ExtMeshProp<Spectrum>>(g.tess->GetAllColors()),
-				std::optional<ExtMeshProp<float>>(g.tess->GetAllAlphas()),
-				g.tess->GetBevelRadius()
+				NormalBuffer(g->tess->GetNormals()),
+				std::optional<ExtMeshProp<UV>>(g->tess->GetAllUVs()),
+				std::optional<ExtMeshProp<Spectrum>>(g->tess->GetAllColors()),
+				std::optional<ExtMeshProp<float>>(g->tess->GetAllAlphas()),
+				g->tess->GetBevelRadius()
 			);
 			for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
-				if (g.tess->HasVertexAOV(l))
-					mesh->SetVertexAOV(l, g.tess->GetVertexAOVs(l), numPoints);
+				if (g->tess->HasVertexAOV(l))
+					mesh->SetVertexAOV(l, g->tess->GetVertexAOVs(l), numPoints);
 			}
 			for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
-				if (!g.tess->HasTriAOV(l))
+				if (!g->tess->HasTriAOV(l))
 					continue;
-				const auto src = g.tess->GetTriAOVs(l);
+				const auto src = g->tess->GetTriAOVs(l);
 				auto dst = std::make_shared<float[]>(triCount);
 				for (size_t t = 0; t < triCount; ++t)
 					dst[t] = src[f0 * NN + t];
 				mesh->SetTriAOV(l, dst, triCount);
 			}
-			mesh->SetName(single ? resultName : resultName + "i" + ToString(gi));
-			mesh->SetShapeName(resultName);
-			resultMeshes[gi] = std::move(mesh);
-		}
-	}
+				mesh->SetName(single ? resultName : resultName + "i" + ToString(gi));
+				mesh->SetShapeName(resultName);
+				resultMeshes[gi] = std::move(mesh);
+			}
+		});
 	for (auto &m : resultMeshes)
 		result->AddSubmesh(std::move(m));
 

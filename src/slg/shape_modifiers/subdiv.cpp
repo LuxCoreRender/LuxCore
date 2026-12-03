@@ -1310,13 +1310,16 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	// Each submesh is rebuilt as a transient light view on the shape (sharing
 	// its canonical buffer, local data + map kept), so the per-buffer grouping
 	// below still sees one group per shape
-	std::vector<ExtTriangleMeshUPtr> views;
+	std::vector<ExtTriangleMeshUPtr> views(submeshes.size());
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
-	for (size_t i = 0; i < submeshes.size(); ++i) {
-		auto &sm = submeshes[i].get();
-		views.push_back(MakeGlobalView(sm, srcShape));
-		work[i] = views.back().get();
-	}
+	// Disjoint slots: each iteration writes only views[i]/work[i]
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, submeshes.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				views[i] = MakeGlobalView(submeshes[i].get(), srcShape);
+				work[i] = views[i].get();
+			}
+		});
 	std::unordered_map<const void *, std::vector<size_t>> groups;
 	for (size_t i = 0; i < work.size(); ++i)
 		groups[work[i]->GetVertexBuffer().Data()].push_back(i);
@@ -1404,24 +1407,34 @@ ShapeUPtr SubdivShape::ApplyToShape(
 
 	// Resplit the subdivided envelope(s) per source submesh, in source order
 	std::vector<ExtTriangleMeshUPtr> resultMeshes(submeshes.size());
+	// Per-submesh (group entry, position within the group) lookup, built
+	// serially (cheap); the resplit below then runs in parallel with each
+	// iteration writing only resultMeshes[gi] and reading the shared,
+	// immutable cache entry
+	std::vector<std::pair<const GroupResult *, size_t>> perSubmesh(submeshes.size());
 	for (const auto &[bufPtr, indices] : groups) {
 		const GroupResult &g = perGroup[bufPtr];
-		for (size_t li = 0; li < indices.size(); ++li) {
-			const size_t gi = indices[li];
-			ExtTriangleMeshUPtr mesh;
-			if (matSlot >= 0) {
-				// Backward-compatible per-material-slot filter
-				mesh = FilterByMaterialSlot(*g.entry->mesh, matSlot, &g.entry->corner);
-			} else {
-				const auto [f0, f1] = g.ranges[li];
-				mesh = FilterByFaceRange(
-					*g.entry->mesh, g.entry->triBaseFace, f0, f1, &g.entry->corner);
-			}
-			mesh->SetName(single ? resultName : resultName + "i" + ToString(gi));
-			mesh->SetShapeName(resultName);
-			resultMeshes[gi] = std::move(mesh);
-		}
+		for (size_t li = 0; li < indices.size(); ++li)
+			perSubmesh[indices[li]] = { &g, li };
 	}
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, submeshes.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t gi = r.begin(); gi < r.end(); ++gi) {
+				const auto [g, li] = perSubmesh[gi];
+				ExtTriangleMeshUPtr mesh;
+				if (matSlot >= 0) {
+					// Backward-compatible per-material-slot filter
+					mesh = FilterByMaterialSlot(*g->entry->mesh, matSlot, &g->entry->corner);
+				} else {
+					const auto [f0, f1] = g->ranges[li];
+					mesh = FilterByFaceRange(
+						*g->entry->mesh, g->entry->triBaseFace, f0, f1, &g->entry->corner);
+				}
+				mesh->SetName(single ? resultName : resultName + "i" + ToString(gi));
+				mesh->SetShapeName(resultName);
+				resultMeshes[gi] = std::move(mesh);
+			}
+		});
 	for (auto &m : resultMeshes)
 		result->AddSubmesh(std::move(m));
 
