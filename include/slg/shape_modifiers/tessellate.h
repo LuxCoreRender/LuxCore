@@ -20,9 +20,6 @@
 #define	_SLG_TESSELLATE_SHAPE_H
 
 #include "slg/usings.h"
-#include "slg/shape_modifiers/shape.h"
-// complete type: ApplyToShape returns luxrays::ShapeUPtr (Shape comes from slg/usings.h -> luxrays/core/shape.h)
-#include "luxrays/core/exttrianglemesh.h"  // complete type: this header returns ExtTriangleMeshUPtr
 #include "luxrays/utils/utils.h"  // u_int (not provided by MSVC system headers)
 
 namespace slg {
@@ -37,23 +34,8 @@ namespace slg {
 // triangles, the new points being linearly interpolated inside the source
 // triangles. All mesh data (UVs, colors, alphas, AOVs, and normals if
 // interpolatedNormals) is tessellated along with the vertices.
-class TessellateShape : public ShapeModifier {
+class TessellateShape {
 public:
-	TessellateShape(
-		luxrays::ExtTriangleMeshRef srcMesh,
-		const u_int rate,
-		const bool interpolatedNormals = true
-	);
-	virtual ~TessellateShape();
-
-	virtual ShapeType GetType() const override { return TESSELLATE; }
-
-	static luxrays::ShapeUPtr ApplyTessellate(
-		luxrays::ExtTriangleMeshRef srcMesh,
-		const u_int rate,
-		const bool interpolatedNormals = true
-	);
-
 	// Shape-level application: tessellate all the submeshes of the source
 	// shape TOGETHER when they share one point buffer (merged envelope
 	// tessellation, then resplit per submesh), so the result submeshes share
@@ -67,10 +49,6 @@ public:
 		const bool interpolatedNormals,
 		const std::string &resultName
 	);
-
-protected:
-	virtual luxrays::ExtTriangleMeshUPtr RefineImpl(SceneConstRef scene) override;
-
 };
 
 }

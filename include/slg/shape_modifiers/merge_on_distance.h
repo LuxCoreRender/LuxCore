@@ -18,27 +18,15 @@
 
 #pragma once
 
-#include "slg/shape_modifiers/shape.h"
+#include "slg/usings.h"
 
 namespace slg {
 
-class MergeOnDistanceShape : public ShapeModifier {
+// Merge-on-distance is a shape-level (vertex-level) modifier only: it is
+// applied once on the source Shape's canonical point buffer through the
+// static ApplyToShape() below (parseshapes routes "mergeondistance" there).
+class MergeOnDistanceShape {
 public:
-	MergeOnDistanceShape(
-		luxrays::ExtTriangleMeshRef srcMesh,
-		u_int tolerance,
-		bool importNormals
-	);
-
-	virtual ~MergeOnDistanceShape();
-	virtual ShapeType GetType() const override { return MERGEONDISTANCE; }
-
-	static luxrays::ShapeUPtr ApplyMergeOnDistance(
-		luxrays::ExtTriangleMeshRef srcMesh,
-		u_int tolerance,
-		bool importNormals
-	);
-
 	// Shape-level application: the merge is computed ONCE on the shape
 	// common point buffer and the welded buffer is shared by all result
 	// submeshes (a Buffer copy shares storage), so shared edges stay welded
@@ -48,10 +36,6 @@ public:
 		bool importNormals,
 		const std::string &resultName
 	);
-
-protected:
-	virtual luxrays::ExtTriangleMeshUPtr RefineImpl(slg::SceneConstRef scene);
-
 };
 
 }

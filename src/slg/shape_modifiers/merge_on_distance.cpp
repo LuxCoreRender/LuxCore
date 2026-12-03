@@ -806,62 +806,6 @@ luxrays::ShapeUPtr RecreateMesh(
 
 namespace slg {
 
-MergeOnDistanceShape::MergeOnDistanceShape(
-	luxrays::ExtTriangleMeshRef  srcMesh,
-	u_int tolerance,
-	bool importNormals
-) {
-
-	SDL_LOG("Merge On Distance - Applying to " << srcMesh.GetName());
-
-	const double startTime = WallClockTime();
-
-	shape = ApplyMergeOnDistance(srcMesh, tolerance, importNormals);
-	mesh = std::move(shape->ReleaseOwnedMeshes().front());
-
-	const double endTime = WallClockTime();
-	SDL_LOG(
-		"Merge On Distance - Merging time: " << endTime - startTime << " seconds"
-	);
-}
-
-MergeOnDistanceShape::~MergeOnDistanceShape() {
-}
-
-luxrays::ShapeUPtr
-MergeOnDistanceShape::ApplyMergeOnDistance(
-	luxrays::ExtTriangleMeshRef srcMesh,
-	u_int tolerance,
-	bool importNormals
-) {
-
-
-	// Get merged points, computed over the Shape's canonical buffer: the
-	// point map is then in canonical space and RecreateMesh translates it
-	// through the mesh's vertex map (the triangles and per-vertex data are
-	// in local index space)
-	auto welded = ComputeWeldedData(srcMesh.GetShape().GetVertices().GetObjects(), tolerance);
-
-	auto dstShape = RecreateMesh(srcMesh, welded, importNormals);
-	auto &dstMesh = dstShape->GetSubmeshes()[0].get();
-
-
-	SDL_LOG(
-		"Merge On Distance - Reduced from "
-		<< srcMesh.GetTotalVertexCount()
-		<< " to "
-		<< dstMesh.GetTotalVertexCount()
-		<< " vertices"
-	);
-
-	return dstShape;
-}
-
-luxrays::ExtTriangleMeshUPtr
-MergeOnDistanceShape::RefineImpl(SceneConstRef scene) {
-	return std::move(mesh);
-}
-
 // Shape-level application: the merge (clustering + welded centroids) is
 // computed ONCE on the shape common point buffer and the welded buffer is
 // shared by all result submeshes (a Buffer copy shares storage), so shared

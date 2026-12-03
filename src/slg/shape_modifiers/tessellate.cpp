@@ -36,50 +36,6 @@ namespace slg {
 // TessellateShape: standalone flat tessellation of a mesh
 //------------------------------------------------------------------------------
 
-TessellateShape::TessellateShape(
-	ExtTriangleMeshRef srcMesh,
-	const u_int rate,
-	const bool interpolatedNormals
-) {
-	const double startTime = WallClockTime();
-
-	if (rate > 0) {
-		shape = ApplyTessellate(srcMesh, rate, interpolatedNormals);
-		mesh = std::move(shape->ReleaseOwnedMeshes().front());
-	} else {
-		shape = srcMesh.Copy();
-		mesh = std::move(shape->ReleaseOwnedMeshes().front());
-	}
-
-	SDL_LOG("Tessellated shape from " << srcMesh.GetTotalTriangleCount()
-		<< " to " << mesh->GetTotalTriangleCount() << " faces in "
-		<< WallClockTime() - startTime << " secs");
-}
-
-TessellateShape::~TessellateShape() {
-}
-
-ExtTriangleMeshUPtr TessellateShape::RefineImpl(SceneConstRef scene) {
-	return std::move(mesh);
-}
-
-ShapeUPtr TessellateShape::ApplyTessellate(
-	ExtTriangleMeshRef srcMesh,
-	const u_int rate,
-	const bool interpolatedNormals
-) {
-	// N = 2^rate segments per edge, same convention as the subdivision
-	// levels (subdiv.cpp uses 1 << maxLevel). The core works in int
-	// internally, so N must stay well below INT_MAX.
-	if (rate > 30)
-		throw std::runtime_error(
-			"Tessellate rate too large (max 30): " + ToString(rate));
-	const size_t N = (size_t)1 << rate;
-
-	// Flat (ApplyTessellate) API flavor: mesh in, tessellated mesh out
-	return TessellateTopology(srcMesh, N, interpolatedNormals);
-}
-
 ShapeUPtr TessellateShape::ApplyToShape(
 	ShapeConstRef srcShape,
 	const u_int rate,
