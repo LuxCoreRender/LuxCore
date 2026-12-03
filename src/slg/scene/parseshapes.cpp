@@ -105,7 +105,7 @@ struct ShapeModifierSourceResolver {
 // === Vertex-level modifiers (ApplyToShape) ===
 //
 // Vertex-level modifiers (displacement, merge on distance, tessellate, subdiv
-// uniform) are applied ONCE on the source Shape, on its common point buffer:
+// uniform+adaptive) are applied ONCE on the source Shape, on its common point buffer:
 // all the result submeshes share the same displaced/welded buffer, so shared
 // edges stay welded (watertight). They are implemented as static
 // XShape::ApplyToShape and return a Shape directly.
@@ -247,7 +247,8 @@ luxrays::ShapeUPtr ApplyVertexModifiers(
 		);
 	}
 
-	// subdiv (uniform path: Shape-level subdivision, i.e. no maxedgescreensize)
+	// subdiv (Shape-level subdivision: uniform when maxedgescreensize <= 0,
+	// adaptive from the camera projection when maxedgescreensize > 0)
 	if (shapeType == "subdiv") {
 		const std::string sourceName = props.Get(
 			Property(propName + ".source")("")
@@ -258,9 +259,6 @@ luxrays::ShapeUPtr ApplyVertexModifiers(
 			props.Get(Property(propName + ".maxedgescreensize")(0.0)).Get<double>(),
 			0.0
 		);
-
-		if (maxEdgeScreenSize > 0.f)
-			return nullptr;  // adaptive path: handled per-submesh by ApplyMeshModifiers
 
 		if (!resolver.IsSourceShapeDefined(sourceName))
 			throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
@@ -284,6 +282,11 @@ luxrays::ShapeUPtr ApplyVertexModifiers(
 
 		const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
 
+		// The camera is only needed on the adaptive path (maxedgescreensize)
+		CameraConstPtr camera;
+		if (maxEdgeScreenSize > 0.f)
+			camera = CameraConstPtr(&scene.GetCamera());
+
 		return SubdivShape::ApplyToShape(
 			resolver.GetSourceShape(sourceName),
 			maxLevel,
@@ -291,7 +294,9 @@ luxrays::ShapeUPtr ApplyVertexModifiers(
 			creaseWeight,
 			creaseMode,
 			matSlot,
-			shapeName
+			shapeName,
+			camera,
+			maxEdgeScreenSize
 		);
 	}
 
@@ -354,7 +359,7 @@ luxrays::ShapeUPtr ApplyGroupModifier(
 
 // === Mesh-level modifiers (per-submesh Refine) ===
 //
-// Mesh-level modifiers (pointiness, subdiv-adaptive, simplify, harlequin,
+// Mesh-level modifiers (pointiness, simplify, harlequin,
 // islandaov, randomtriangleaov, edgedetectoraov, bevel, cameraprojuv, ...) are
 // applied PER SUBMESH of the source shape; the results are grouped into the
 // result shape (named shapeName, or shapeName + index when the source has
@@ -396,51 +401,6 @@ std::vector<ShapeModifierUPtr> ApplyMeshModifiers(
 			modifiers.push_back(std::make_unique<PointinessShape>(
 				sm.get(),
 				aovIndex
-			));
-
-	} else if (shapeType == "subdiv") {
-
-		const std::string sourceMeshName = props.Get(
-			Property(propName + ".source")("")
-		).Get<std::string>();
-		if (!resolver.IsSourceShapeDefined(sourceMeshName))
-			throw std::runtime_error("Unknown shape name in a subdiv shape: " + shapeName);
-
-		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
-		const float maxEdgeScreenSize = Max(
-			props.Get(Property(propName + ".maxedgescreensize")(0.0)).Get<double>(),
-			0.0
-		);
-		const float sharpnessThresholdRadians = props.Get(Property(propName + ".sharpnessthreshold")(0.512)).Get<double>();
-		const float creaseWeight = props.Get(Property(propName + ".creaseweight")(10.0)).Get<double>();
-
-		const std::string creasesProp = props.Get(Property(propName + ".creases")("computed")).Get<std::string>();
-		SubdivCreaseMode creaseMode;
-		if (creasesProp == "none")
-			creaseMode = SubdivCreaseMode::NONE;
-		else if (creasesProp == "imported")
-			creaseMode = SubdivCreaseMode::IMPORTED;
-		else if (creasesProp == "computed")
-			creaseMode = SubdivCreaseMode::COMPUTED;
-		else
-			throw std::runtime_error("Unknown creases mode in a subdiv shape: " + creasesProp);
-
-		// Material slot this shape serves when subdividing a multi-material
-		// envelope (set by BlendLuxCore; -1 = keep all faces)
-		const int matSlot = props.Get(Property(propName + ".matslot")(-1)).Get<int>();
-
-		const Shape &srcShape = resolver.GetSourceShape(sourceMeshName);
-		for (auto &sm : srcShape.GetSubmeshes())
-			modifiers.push_back(std::make_unique<SubdivShape>(
-				//camera,
-				CameraConstPtr(&scene.GetCamera()),
-				sm.get(),
-				maxLevel,
-				maxEdgeScreenSize,
-				sharpnessThresholdRadians,
-				creaseWeight,
-				creaseMode,
-				matSlot
 			));
 
 	} else if (shapeType == "subdiv_old") {
@@ -589,7 +549,7 @@ std::vector<ShapeModifierUPtr> ApplyMeshModifiers(
 //
 // Dispatches a shape modifier to one of the category functions above based on
 // its type: vertex-level (displacement, merge on distance, tessellate, subdiv
-// uniform), group, or mesh-level (pointiness, subdiv-adaptive, simplify, ...).
+// uniform+adaptive), group, or mesh-level (pointiness, simplify, ...).
 // Declared a friend of Scene (see scene.h) so it can access Scene's private
 // internals.
 luxrays::ShapeUPtr CreateShapeModifier(
@@ -610,24 +570,10 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		return ApplyGroupModifier(scene, props, shapeName, propName, resolver);
 
 	// Vertex-level modifiers (displacement, merge on distance, tessellate,
-	// subdiv-uniform, simplify): applied ONCE on the source Shape.
+	// subdiv uniform+adaptive, simplify): applied ONCE on the source Shape.
 	if (shapeType == "displacement" || shapeType == "mergeondistance" || shapeType == "tessellate"
-		|| shapeType == "simplify")
+		|| shapeType == "subdiv" || shapeType == "simplify")
 		return ApplyVertexModifiers(scene, props, shapeName, shapeType, propName, resolver);
-
-	// Subdiv uniform path: Shape-level subdivision (subdiv applied ONCE on the
-	// merged envelope of the source shape's submeshes). The adaptive path
-	// (maxedgescreensize > 0) is a mesh-level modifier: fall through to
-	// ApplyMeshModifiers.
-	if (shapeType == "subdiv") {
-		const u_int maxLevel = props.Get(Property(propName + ".maxlevel")(2)).Get<u_int>();
-		const float maxEdgeScreenSize = Max(
-			props.Get(Property(propName + ".maxedgescreensize")(0.0)).Get<double>(),
-			0.0
-		);
-		if (maxEdgeScreenSize <= 0.f)
-			return ApplyVertexModifiers(scene, props, shapeName, shapeType, propName, resolver);
-	}
 
 	// Mesh-level modifiers: applied per submesh of the source shape. The result
 	// assembly (Refine + grouping) is done here; ApplyMeshModifiers returns one
