@@ -65,32 +65,20 @@ private:
 // (written by BlendLuxCore at mesh export, one float per triangle).
 constexpr u_int MATERIAL_TRI_AOV_INDEX = 2;
 
-// Build the "envelope" of a mesh: the union of the triangles of ALL scene
-// meshes that share srcMesh's vertex buffer (i.e. the submeshes of one source
-// mesh, exported sharing one welded point array). Subdividing the envelope
-// keeps shared edges interior (watertight), instead of refining each submesh
-// as an open patch (cracks/warping).
+// Build the "envelope" of a set of meshes: the union of the triangles of all
+// meshes sharing one vertex buffer (i.e. the submeshes of one source mesh,
+// exported sharing one welded point array), in the given order. Subdividing
+// the envelope keeps shared edges interior (watertight), instead of
+// refining each submesh as an open patch (cracks/warping).
 //
 // The per-face material slot of each submesh triangle (triangle AOV layer
 // MATERIAL_TRI_AOV_INDEX) is carried over to the envelope, so the subdivided
 // result can be split back per material.
 //
-// Returns nullptr when srcMesh shares its vertex buffer with no other mesh
-// (no envelope needed: subdivide srcMesh directly).
-//
 // When cornerData is given, it is filled with the per-corner (face-varying)
 // UV / color / alpha values of the envelope: each envelope face takes the
 // values of the submesh it belongs to, so seams between submeshes are
 // preserved through subdivision.
-luxrays::ExtTriangleMeshUPtr BuildSubdivEnvelope(
-	SceneConstRef scene,
-	const luxrays::ExtTriangleMesh &srcMesh,
-	SubdivCornerData *cornerData = nullptr
-);
-
-// Same envelope, built from an explicit list of meshes sharing one vertex
-// buffer (in the given order), e.g. the submeshes of a Shape. Used when the
-// sibling meshes are already known (no scene lookup needed).
 luxrays::ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	const std::vector<const luxrays::ExtTriangleMesh *> &siblings,
 	SubdivCornerData *cornerData = nullptr

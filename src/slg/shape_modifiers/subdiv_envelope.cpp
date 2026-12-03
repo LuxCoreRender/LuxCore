@@ -36,23 +36,6 @@ using luxrays::NormalBuffer;
 // BuildSubdivEnvelope
 //------------------------------------------------------------------------------
 
-// Collect the meshes sharing the same vertex buffer storage as srcMesh
-static std::vector<const ExtTriangleMesh *> CollectPointBufferSiblings(
-	SceneConstRef scene,
-	const ExtTriangleMesh &srcMesh
-) {
-	const void *srcStorage = srcMesh.GetVertexBuffer().Data();
-
-	std::vector<const ExtTriangleMesh *> siblings;
-	for (const auto &name : scene.GetExtMeshes().GetExtMeshNames()) {
-		auto &mesh = scene.GetExtMeshes().GetExtMesh(name);
-		auto *triMesh = dynamic_cast<const ExtTriangleMesh *>(&mesh);
-		if (triMesh && triMesh->GetVertexBuffer().Data() == srcStorage)
-			siblings.push_back(triMesh);
-	}
-	return siblings;
-}
-
 ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	const std::vector<const ExtTriangleMesh *> &siblings,
 	SubdivCornerData *cornerData
@@ -271,30 +254,6 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	}
 	envelope->SetName(srcMesh.GetName() + "_env");
 	return envelope;
-}
-
-ExtTriangleMeshUPtr BuildSubdivEnvelope(
-	SceneConstRef scene,
-	const ExtTriangleMesh &srcMesh,
-	SubdivCornerData *cornerData
-) {
-	const auto siblings = CollectPointBufferSiblings(scene, srcMesh);
-	if (siblings.size() <= 1)
-		return nullptr;  // no sharing: subdivide the source directly
-	// Registered submeshes store compacted local triangles + a vertex map
-	// into the shared canonical buffer: rebuild each sibling as a light view
-	// on that shape (local data kept, map passthrough) before merging; the
-	// envelope merge below scatters per-point data through the view maps
-	std::vector<ExtTriangleMeshUPtr> views;
-	std::vector<const ExtTriangleMesh *> viewPtrs;
-	views.reserve(siblings.size());
-	viewPtrs.reserve(siblings.size());
-	const luxrays::Shape &shape = srcMesh.GetShape();
-	for (const auto *sm : siblings) {
-		views.push_back(luxrays::MakeGlobalView(*sm, shape));
-		viewPtrs.push_back(views.back().get());
-	}
-	return BuildEnvelopeFromMeshes(viewPtrs, cornerData);
 }
 
 //------------------------------------------------------------------------------

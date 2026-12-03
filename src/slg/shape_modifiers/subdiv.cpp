@@ -1167,33 +1167,6 @@ ShapeUPtr ApplySubdiv(
 //////////////////////////
 
 
-SubdivShape::SubdivShape(
-	CameraConstPtr camera,
-	ExtTriangleMeshRef srcMesh,
-	const u_int maxLevel,
-	const float maxEdgeScreenSize,
-	const float sharpnessThresholdRadians,
-	const float creaseWeight,
-	const SubdivCreaseMode creaseMode,
-	const int matSlot
-) :
-	camera(camera),
-	srcMesh(srcMesh),
-	maxLevel(maxLevel),
-	maxEdgeScreenSize(maxEdgeScreenSize),
-	sharpnessThresholdRadians(sharpnessThresholdRadians),
-	creaseWeight(creaseWeight),
-	creaseMode(creaseMode),
-	matSlot(matSlot)
-{
-	if ((maxEdgeScreenSize > 0.f) && !camera) {
-		throw std::runtime_error(
-			"The scene.GetCamera() must be defined in order to enable "
-			"subdiv maxedgescreensize option"
-		);
-	}
-}
-
 ShapeUPtr SubdivShape::ApplySubdiv(
 	ExtTriangleMeshRef srcMesh,
 	const u_int maxLevel,
@@ -1266,9 +1239,6 @@ float SubdivShape::MaxEdgeScreenSize(CameraConstRef camera, ExtTriangleMeshRef s
 }
 
 
-SubdivShape::~SubdivShape() {
-}
-
 // Shared subdivided-envelope cache (see SubdivEnvelopeCache). Lazily created
 // on first use; a process-global static so the subdiv run of a source Shape's
 // envelope survives across the several per-material-slot (matslot) SubdivShape
@@ -1297,11 +1267,23 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	const float creaseWeight,
 	const SubdivCreaseMode creaseMode,
 	const int matSlot,
-	const std::string &resultName
+	const std::string &resultName,
+	CameraConstPtr camera,
+	const float maxEdgeScreenSize
 ) {
 	const double startTime = WallClockTime();
 	if (srcShape.GetSubmeshCount() == 0)
 		throw std::runtime_error("Subdiv shape on an empty shape: " + resultName);
+
+	// Adaptive path (maxedgescreensize): the subdivision level depends on the
+	// camera projection, so it cannot be cached like the uniform path
+	const bool adaptive = maxEdgeScreenSize > 0.f;
+	if (adaptive && !camera) {
+		throw std::runtime_error(
+			"The scene.GetCamera() must be defined in order to enable "
+			"subdiv maxedgescreensize option"
+		);
+	}
 
 	// Group the submeshes by point-buffer storage (like the other shape-level
 	// modifiers): the submeshes of one object share the root buffer, but e.g.
@@ -1340,7 +1322,11 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	auto &cache = SubdivShape::EnvelopeCache();
 
 	struct GroupResult {
+		// Uniform path: points into the static cache. Adaptive path: the
+		// subdivision level depends on the camera, so the result is NOT
+		// cached and owned here instead.
 		const SubdivEnvelopeCache::Entry *entry = nullptr;
+		SubdivEnvelopeCache::Entry entryStorage;
 		std::vector<std::pair<size_t, size_t>> ranges;  // source face range per submesh
 	};
 	std::unordered_map<const void *, GroupResult> perGroup;
@@ -1359,6 +1345,43 @@ ShapeUPtr SubdivShape::ApplyToShape(
 			faceOffset += c;
 		}
 
+		if (adaptive) {
+			// Adaptive path: not cached (the level depends on the camera)
+			SubdivCornerData cornerIn;
+			auto envelope = BuildEnvelopeFromMeshes(siblings, &cornerIn);
+			std::vector<u_int> triBaseFace;
+			SubdivCornerData cornerOut;
+			ShapeUPtr subdividedShape;
+			ExtTriangleMeshUPtr subdivided;
+			SDL_LOG("Subdividing envelope " << envelope->GetName()
+				<< " - " << envelope->GetTotalTriangleCount() << " triangles over "
+				<< envelope->GetTotalVertexCount() << " shared points"
+				<< " - Adaptive subdivision");
+			if (maxLevel > 0) {
+				subdividedShape = ApplyAdaptiveSubdiv(
+					*camera, *envelope, maxLevel, maxEdgeScreenSize,
+					sharpnessThresholdRadians, creaseWeight, creaseMode,
+					&triBaseFace, &cornerIn, &cornerOut
+				);
+				subdivided = std::move(subdividedShape->ReleaseOwnedMeshes().front());
+				PropagateMaterialSlots(*envelope, triBaseFace, *subdivided);
+			} else {
+				subdividedShape = envelope->Copy();
+				subdivided = std::move(subdividedShape->ReleaseOwnedMeshes().front());
+				triBaseFace.resize(subdivided->GetTotalTriangleCount());
+				for (size_t t = 0; t < triBaseFace.size(); ++t)
+					triBaseFace[t] = (u_int)t;
+			}
+			auto [pit, inserted] = perGroup.emplace(bufPtr, std::move(g));
+			GroupResult &pg = pit->second;
+			pg.entryStorage = SubdivEnvelopeCache::Entry{
+				std::move(subdividedShape), ExtTriangleMeshSPtr(std::move(subdivided)),
+				std::move(triBaseFace), std::move(cornerOut)
+			};
+			pg.entry = &pg.entryStorage;
+			continue;
+		}
+
 		const std::string key =
 			std::to_string(reinterpret_cast<uintptr_t>(bufPtr))
 			+ "|lvl=" + std::to_string(maxLevel)
@@ -1370,14 +1393,14 @@ ShapeUPtr SubdivShape::ApplyToShape(
 		if (it == cache.end()) {
 			SubdivCornerData cornerIn;
 			auto envelope = BuildEnvelopeFromMeshes(siblings, &cornerIn);
-			SDL_LOG("Subdividing envelope " << envelope->GetName()
-				<< " - " << envelope->GetTotalTriangleCount() << " triangles over "
-				<< envelope->GetTotalVertexCount() << " shared points"
-				<< " at level: " << maxLevel);
 			std::vector<u_int> triBaseFace;
 			SubdivCornerData cornerOut;
 			ShapeUPtr subdividedShape;
 			ExtTriangleMeshUPtr subdivided;
+			SDL_LOG("Subdividing envelope " << envelope->GetName()
+				<< " - " << envelope->GetTotalTriangleCount() << " triangles over "
+				<< envelope->GetTotalVertexCount() << " shared points"
+				<< " at level: " << maxLevel);
 			if (maxLevel > 0) {
 				subdividedShape = ApplySubdiv(
 					*envelope, maxLevel, sharpnessThresholdRadians, creaseWeight,
@@ -1444,128 +1467,132 @@ ShapeUPtr SubdivShape::ApplyToShape(
 	return result;
 }
 
-ExtTriangleMeshUPtr SubdivShape::RefineImpl(SceneConstRef scene) {
+ShapeUPtr SubdivShape::ApplyAdaptiveSubdiv(
+	CameraConstRef camera,
+	ExtTriangleMeshRef envelope,
+	const u_int maxLevel,
+	const float maxEdgeScreenSize,
+	const float sharpnessThresholdRadians,
+	const float creaseWeight,
+	const SubdivCreaseMode creaseMode,
+	std::vector<u_int> *triBaseFace,
+	const SubdivCornerData *cornerData,
+	SubdivCornerData *outCorner
+) {
 	const double startTime = WallClockTime();
 
-	const bool adaptive = camera && (maxEdgeScreenSize > 0.f);
+	ShapeUPtr workShape = envelope.Copy();
+	ExtTriangleMeshUPtr work = std::move(workShape->ReleaseOwnedMeshes().front());
 
-	// Watertight envelope over all submeshes sharing the source point buffer,
-	// so shared edges stay interior during subdivision (no cracks/warping)
-	auto envelope = BuildSubdivEnvelope(scene, srcMesh);
-	ExtTriangleMesh *src = envelope ? envelope.get() : &srcMesh;
-	if (envelope) {
-		SDL_LOG("Subdividing envelope " << envelope->GetName()
-			<< " - " << envelope->GetTotalTriangleCount() << " triangles over "
-			<< envelope->GetTotalVertexCount() << " shared points");
+	// Base-face chain: after each step, base[t] = envelope face of output
+	// triangle t, so the result can be resplit per source submesh exactly
+	// like the uniform path
+	std::vector<u_int> base;
+	if (triBaseFace) {
+		base.resize(work->GetTotalTriangleCount());
+		for (size_t t = 0; t < base.size(); ++t)
+			base[t] = (u_int)t;
 	}
 
-	// Per-face material slots are propagated through subdivision only on the
-	// uniform path (the refiner parent links are only valid for a single
-	// subdivision of the envelope)
-	std::vector<u_int> triBaseFace;
-	std::vector<u_int> *triBaseFacePtr = nullptr;
-	if (envelope && !adaptive)
-		triBaseFacePtr = &triBaseFace;
+	// Corner-data chain: each step's outCorner describes the next step's
+	// source mesh, so it feeds the next ApplySubdiv call. Two buffers are
+	// ping-ponged to avoid aliasing input/output of one call.
+	SubdivCornerData cornerBuf[2];
+	const SubdivCornerData *curCorner = cornerData;
+	SubdivCornerData *nextCorner = &cornerBuf[0];
 
-	if (maxLevel > 0) {
-		if (adaptive) {
-			SDL_LOG("Subdividing shape " << src->GetName()
-					<< " - Adaptive subdivision");
+	for (u_int i = 0; i < maxLevel; ++i) {
+		SDL_LOG("Subdividing - Adaptive - Computing max edge size");
+		const float edgeScreenSize = MaxEdgeScreenSize(camera, *work);
 
-			ShapeUPtr workShape = src->Copy();
-			ExtTriangleMeshUPtr work = std::move(workShape->ReleaseOwnedMeshes().front());
+		if (edgeScreenSize <= maxEdgeScreenSize)
+			break;
 
-			for (u_int i = 0; i < maxLevel; ++i) {
-				SDL_LOG("Subdividing - Adaptive - Computing max edge size");
-				const float edgeScreenSize = MaxEdgeScreenSize(*camera, *work);
+		SDL_LOG(
+			"Subdivision - Adaptive - Step #" << i << " - "
+			<< "Current maximum edge size on screen = "
+			<< edgeScreenSize
+			<< ", target = " << maxEdgeScreenSize
+		);
 
-				if (edgeScreenSize <= maxEdgeScreenSize)
-					break;
+		int optimizedLevel =
+			static_cast<int>(std::ceil(std::log2f(edgeScreenSize / maxEdgeScreenSize)));
 
-				SDL_LOG(
-					"Subdivision - Adaptive - Step #" << i << " - "
-					<< "Current maximum edge size on screen = "
-					<< edgeScreenSize
-					<< ", target = " << maxEdgeScreenSize
-				);
-
-				int optimizedLevel =
-					static_cast<int>(std::ceil(std::log2f(edgeScreenSize / maxEdgeScreenSize)));
-
-				// Cap optimizedLevel to avoid excessive tessellation.
-				const u_int faceCount = work->GetTotalTriangleCount();
-				const double maxNInt = std::sqrt(
-					static_cast<double>(std::numeric_limits<int>::max()) / faceCount
-				);
-				const int maxIntLevel = static_cast<int>(std::log2(maxNInt));
-				const double maxNPractical = std::sqrt(50.0e6 / faceCount);
-				const int maxPracticalLevel = static_cast<int>(std::log2(maxNPractical));
-				const int maxSafeLevel = std::min(maxIntLevel, maxPracticalLevel);
-				if (optimizedLevel > maxSafeLevel) {
-					SDL_LOG(
-						"Subdividing adapted level capped from " << optimizedLevel
-						<< " to " << maxSafeLevel
-						<< " (face count = " << faceCount << ")"
-					);
-					optimizedLevel = maxSafeLevel;
-				}
-				if (optimizedLevel <= 0) {
-					SDL_LOG("Subdivision - cannot subdivide further "
-						"(face count limit reached)");
-					break;
-				}
-				SDL_LOG("Subdividing adapted level = " << optimizedLevel);
-
-				auto newShape = ApplySubdiv(
-					*work,
-					optimizedLevel,
-					sharpnessThresholdRadians,
-					creaseWeight,
-					creaseMode
-				);
-				auto newMesh = std::move(newShape->ReleaseOwnedMeshes().front());
-				SDL_LOG(
-					"Done step #" << i
-					<< " from " << work->GetTotalTriangleCount()
-					<< " to " << newMesh->GetTotalTriangleCount() << " faces "
-					<< "(level=" << optimizedLevel << ")"
-				);
-
-				std::swap(work, newMesh);
-				workShape = std::move(newShape);
-			}
-			shape = std::move(workShape);
-			mesh = std::move(work);
-		} else {
-			SDL_LOG("Subdividing shape " << src->GetName() << " at level: " << maxLevel);
-
-			shape = ApplySubdiv(
-				*src, maxLevel, sharpnessThresholdRadians, creaseWeight, creaseMode,
-				triBaseFacePtr
+		// Cap optimizedLevel to avoid excessive tessellation.
+		const u_int faceCount = work->GetTotalTriangleCount();
+		const double maxNInt = std::sqrt(
+			static_cast<double>(std::numeric_limits<int>::max()) / faceCount
+		);
+		const int maxIntLevel = static_cast<int>(std::log2(maxNInt));
+		const double maxNPractical = std::sqrt(50.0e6 / faceCount);
+		const int maxPracticalLevel = static_cast<int>(std::log2(maxNPractical));
+		const int maxSafeLevel = std::min(maxIntLevel, maxPracticalLevel);
+		if (optimizedLevel > maxSafeLevel) {
+			SDL_LOG(
+				"Subdividing adapted level capped from " << optimizedLevel
+				<< " to " << maxSafeLevel
+				<< " (face count = " << faceCount << ")"
 			);
-			mesh = std::move(shape->ReleaseOwnedMeshes().front());
+			optimizedLevel = maxSafeLevel;
 		}
-	} else {
-		// Nothing to do, just make a copy
-		SDL_LOG("Subdivision: level=0 - Skipping");
-		shape = src->Copy();
-		mesh = std::move(shape->ReleaseOwnedMeshes().front());
+		if (optimizedLevel <= 0) {
+			SDL_LOG("Subdivision - cannot subdivide further "
+				"(face count limit reached)");
+			break;
+		}
+		SDL_LOG("Subdividing adapted level = " << optimizedLevel);
+
+		std::vector<u_int> stepBase;
+		SubdivCornerData *stepOut = outCorner ? nextCorner : nullptr;
+		const SubdivCornerData *stepIn = (curCorner || stepOut) ? curCorner : nullptr;
+		auto newShape = ApplySubdiv(
+			*work,
+			optimizedLevel,
+			sharpnessThresholdRadians,
+			creaseWeight,
+			creaseMode,
+			triBaseFace ? &stepBase : nullptr,
+			stepIn,
+			stepOut
+		);
+		auto newMesh = std::move(newShape->ReleaseOwnedMeshes().front());
+		SDL_LOG(
+			"Done step #" << i
+			<< " from " << work->GetTotalTriangleCount()
+			<< " to " << newMesh->GetTotalTriangleCount() << " faces "
+			<< "(level=" << optimizedLevel << ")"
+		);
+
+		if (triBaseFace) {
+			// Compose the base-face chain: base[t] = base[stepBase[t]],
+			// reading the old values before overwriting
+			const std::vector<u_int> prev = base;
+			base.resize(stepBase.size());
+			for (size_t t = 0; t < stepBase.size(); ++t)
+				base[t] = prev[stepBase[t]];
+		}
+		if (stepOut) {
+			curCorner = stepOut;
+			nextCorner = (stepOut == &cornerBuf[0]) ? &cornerBuf[1] : &cornerBuf[0];
+		}
+
+		std::swap(work, newMesh);
+		workShape = std::move(newShape);
 	}
 
-	// Split the subdivided envelope back per material slot
-	if (envelope) {
-		if (triBaseFacePtr)
-			PropagateMaterialSlots(*envelope, triBaseFace, *mesh);
-		else if (matSlot >= 0)
-			SDL_LOG("Warning: per-material split (matslot) is only supported on "
-				"the uniform subdivision path (no maxedgescreensize)");
-		if (matSlot >= 0 && triBaseFacePtr)
-			mesh = FilterByMaterialSlot(*mesh, matSlot);
-	}
+	if (triBaseFace)
+		*triBaseFace = std::move(base);
+	if (outCorner && curCorner && curCorner != outCorner)
+		*outCorner = *curCorner;
 
-	SDL_LOG("Subdivided shape in " << WallClockTime() - startTime << " secs");
+	// Give the final mesh back to the result Shape (it was released into the
+	// local work mesh at the start / after each step)
+	workShape->AddSubmesh(std::move(work));
 
-	return std::move(mesh);
+	SDL_LOG("Adaptive subdivision of envelope " << envelope.GetName() << " in "
+		<< WallClockTime() - startTime << " secs");
+
+	return std::move(workShape);
 }
 
 // vim: autoindent noexpandtab tabstop=4 shiftwidth=4
