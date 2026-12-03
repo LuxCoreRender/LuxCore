@@ -39,29 +39,22 @@ enum class SubdivCreaseMode {
 	            // falls back to NONE when the mesh carries no crease data
 };
 
-class SubdivShape : public ShapeModifier {
+class SubdivShape {
 public:
-	SubdivShape(
-		CameraConstPtr camera,
-		luxrays::ExtTriangleMeshRef srcMesh,
-		const u_int maxLevel,
-		const float maxEdgeScreenSize,
-		const float sharpnessThresholdRadians,
-		const float creaseWeight,
-		const SubdivCreaseMode creaseMode = SubdivCreaseMode::COMPUTED,
-		const int matSlot = -1
-	);
-	virtual ~SubdivShape();
-
-	virtual ShapeType GetType() const override { return SUBDIV; }
-
 	static float MaxEdgeScreenSize(CameraConstRef camera, luxrays::ExtTriangleMeshRef srcMesh);
-	// Shape-level application (uniform path, i.e. no maxedgescreensize):
-	// subdivide the merged envelope of the source shape's submeshes ONCE
-	// (cached on the source Shape, keyed by point buffer + subdiv params),
-	// then resplit per source submesh (by base-face range; or per material
-	// slot when matSlot >= 0). Result submeshes are named resultName
+	// Shape-level application (the single subdiv entry point): subdivide the
+	// merged envelope of the source shape's submeshes ONCE per point-buffer
+	// group, then resplit per source submesh (by base-face range; or per
+	// material slot when matSlot >= 0). Result submeshes are named resultName
 	// ("i"+index appended when the source shape has several submeshes).
+	//
+	// Uniform path (maxEdgeScreenSize <= 0): a single ApplySubdiv at maxLevel;
+	// the subdivided envelope is cached (keyed by point buffer + subdiv
+	// params) and shared by all subdiv shapes of the same source shape.
+	// Adaptive path (maxEdgeScreenSize > 0, requires camera): the subdivision
+	// level is recomputed from the camera projection at each step until the
+	// max-edge-screen-size target is reached (never cached: the level depends
+	// on the camera).
 	static luxrays::ShapeUPtr ApplyToShape(
 		luxrays::ShapeConstRef srcShape,
 		const u_int maxLevel,
@@ -69,7 +62,9 @@ public:
 		const float creaseWeight,
 		const SubdivCreaseMode creaseMode,
 		const int matSlot,
-		const std::string &resultName
+		const std::string &resultName,
+		CameraConstPtr camera = CameraConstPtr(),
+		const float maxEdgeScreenSize = 0.f
 	);
 
 	static luxrays::ShapeUPtr ApplySubdiv(
@@ -91,17 +86,25 @@ public:
 	static std::mutex &EnvelopeCacheMutex();
 	static std::unordered_map<std::string, SubdivEnvelopeCache::Entry> &EnvelopeCache();
 
-protected:
-	virtual luxrays::ExtTriangleMeshUPtr RefineImpl(SceneConstRef scene) override;
-
-	CameraConstPtr camera;
-	luxrays::ExtTriangleMeshRef srcMesh;
-	u_int maxLevel;
-	float maxEdgeScreenSize;
-	float sharpnessThresholdRadians;
-	float creaseWeight;
-	SubdivCreaseMode creaseMode;
-	int matSlot;
+private:
+	// Adaptive subdivision loop (maxEdgeScreenSize > 0): subdivide the
+	// envelope step by step, recomputing the level from the camera projection
+	// until the target max edge screen size is reached or maxLevel steps are
+	// done. triBaseFace is chained through the steps (triBaseFace[t] = base
+	// envelope face of output triangle t), so the result can be resplit per
+	// source submesh exactly like the uniform path.
+	static luxrays::ShapeUPtr ApplyAdaptiveSubdiv(
+		CameraConstRef camera,
+		luxrays::ExtTriangleMeshRef envelope,
+		const u_int maxLevel,
+		const float maxEdgeScreenSize,
+		const float sharpnessThresholdRadians,
+		const float creaseWeight,
+		const SubdivCreaseMode creaseMode,
+		std::vector<u_int> *triBaseFace,
+		const SubdivCornerData *cornerData,
+		SubdivCornerData *outCorner
+	);
 
 };
 
