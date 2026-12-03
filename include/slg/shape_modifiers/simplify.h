@@ -22,18 +22,14 @@
 
 #include "luxrays/usings.h"
 #include "slg/usings.h"
-#include "slg/shape_modifiers/shape.h"
 
 namespace slg {
 
-class SimplifyShape2 : public ShapeModifier {
+// Simplify is a shape-level (vertex-level) modifier only: it is applied
+// through the static ApplyToShape() below (parseshapes routes "simplify"
+// there; the legacy mesh-level path is SimplifyShape in simplify_old.h).
+class SimplifyShape2 {
 public:
-	SimplifyShape2(CameraConstPtr camera, luxrays::ExtTriangleMeshRef srcMesh,
-			const float target, const float edgeScreenSize, const bool preserveBorder);
-	virtual ~SimplifyShape2();
-
-	virtual ShapeType GetType() const override { return SIMPLIFY; }
-
 	// Vertex-level (shape-level) application: each submesh of the source
 	// Shape is simplified separately (in parallel), but the points shared
 	// by several submeshes (cardinality >= 2 over the shape's canonical
@@ -49,10 +45,6 @@ public:
 		const bool preserveBorder,
 		const std::string &resultName
 	);
-
-protected:
-	virtual luxrays::ExtTriangleMeshUPtr RefineImpl(SceneConstRef scene) override;
-
 };
 
 } // namespace slg

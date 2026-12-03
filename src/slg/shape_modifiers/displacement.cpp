@@ -248,45 +248,6 @@ hitPoint.localToWorld = 		srcMesh.GetLocal2World(0.f);
 }  // namespace
 
 
-DisplacementShape::DisplacementShape(luxrays::ExtTriangleMeshRef srcMesh, const Texture &dispMap,
-		const Params &params) {
-	SDL_LOG("Displacement shape " << srcMesh.GetName() << " with texture " << dispMap.GetName());
-
-	// I need vertex normals
-	if (!srcMesh.HasNormals())
-		srcMesh.ComputeNormals();
-
-	// I need vertex UVs for vector displacement
-	if ((params.mapType == VECTOR_DISPLACEMENT) && !srcMesh.HasUVs(params.uvIndex))
-		throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
-
-	const double startTime = WallClockTime();
-
-	VertexBuffer newVertices = ComputeDisplacedVertices(srcMesh, dispMap, params);
-
-	// Make a copy of the original mesh and overwrite vertex information
-	//
-	// The source normals are copied only if they are not about to be entirely
-	// overwritten by ComputeNormals below
-	shape = srcMesh.Copy(
-		std::move(newVertices),
-		std::nullopt,
-		params.normalSmooth ? std::optional<NormalBuffer>(NormalBuffer()) : std::nullopt,
-		std::nullopt,
-		std::nullopt,
-		std::nullopt
-	);
- mesh = std::move(shape->ReleaseOwnedMeshes().front());
-	if (params.normalSmooth)
-		mesh->ComputeNormals();
-
-	// For some debugging
-	//mesh->Save("debug.ply");
-
-	const double endTime = WallClockTime();
-	SDL_LOG("Displacement time: " << (boost::format("%.3f") % (endTime - startTime)) << "secs");
-}
-
 // Entry point (static)
 ShapeUPtr DisplacementShape::ApplyToShape(
 		ShapeConstRef srcShape,
@@ -459,10 +420,4 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	return result;
 }
 
-DisplacementShape::~DisplacementShape() {
-}
-
-ExtTriangleMeshUPtr DisplacementShape::RefineImpl(SceneConstRef scene) {
-	return std::move(mesh);
-}
 // vim: autoindent noexpandtab tabstop=4 shiftwidth=4

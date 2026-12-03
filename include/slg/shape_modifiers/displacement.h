@@ -21,13 +21,16 @@
 
 #include <string>
 
-#include "slg/shape_modifiers/shape.h"
+#include "slg/usings.h"
 
 namespace slg {
 
 class Texture;
 
-class DisplacementShape : public ShapeModifier {
+// Displacement is a shape-level (vertex-level) modifier only: it is applied
+// once on the source Shape's canonical point buffer through the static
+// ApplyToShape() below (parseshapes routes "displacement" there).
+class DisplacementShape {
 public:
 	typedef enum {
 		HIGHT_DISPLACEMENT,
@@ -43,21 +46,12 @@ public:
 		bool normalSmooth;
 	} Params;
 
-	DisplacementShape(luxrays::ExtTriangleMeshRef srcMesh, const Texture &dispMap,
-			const Params &params);
-	virtual ~DisplacementShape();
-
 	// Shape-level application: the displacement is computed ONCE on the
 	// shape common point buffer and the result submeshes share the displaced
 	// buffer (a Buffer copy shares storage), so shared edges stay welded
 	// (watertight). Normals/UVs are read from the first submesh.
 	static luxrays::ShapeUPtr ApplyToShape(luxrays::ShapeConstRef srcShape, const Texture &dispMap,
 			const Params &params, const std::string &resultName);
-
-	virtual ShapeType GetType() const override { return DISPLACEMENT; }
-
-protected:
-	virtual luxrays::ExtTriangleMeshUPtr RefineImpl(SceneConstRef scene) override;
 };
 
 }

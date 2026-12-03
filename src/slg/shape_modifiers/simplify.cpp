@@ -4172,35 +4172,6 @@ namespace slg {
 using namespace luxrays;
 using namespace slg;
 
-SimplifyShape2::SimplifyShape2(CameraConstPtr camera, ExtTriangleMeshRef srcMesh,
-		const float target, const float edgeScreenSize, const bool preserveBorder) {
-	SDL_LOG("SimplifyShape2: Creating simplified shape " << srcMesh.GetName() << " with target " << target);
-
-	if ((edgeScreenSize > 0.f) && !camera)
-		throw std::runtime_error("The scene.GetCamera() must be defined in order to enable simplify edgescreensize option");
-
-	const double startTime = WallClockTime();
-
-	const u_int targetCount = std::max(1u, Floor2UInt(srcMesh.GetTotalTriangleCount() * target));
-
-	Simplify simplify(srcMesh);
-	simplify.Decimate(targetCount, *camera, edgeScreenSize, preserveBorder);
-	shape = simplify.ExportExtMesh();
-	mesh = std::move(shape->ReleaseOwnedMeshes().front());
-
-	SDL_LOG("SimplifyShape2: Simplified shape from " << srcMesh.GetTotalTriangleCount() << " to " << mesh->GetTotalTriangleCount() << " faces");
-
-	const double endTime = WallClockTime();
-	SDL_LOG("SimplifyShape2 time: " << (boost::format("%.3f") % (endTime - startTime)) << "secs");
-}
-
-SimplifyShape2::~SimplifyShape2() {
-}
-
-ExtTriangleMeshUPtr SimplifyShape2::RefineImpl(SceneConstRef scene) {
-	return std::move(mesh);
-}
-
 // Vertex-level (shape-level) application, see simplify.h
 ShapeUPtr SimplifyShape2::ApplyToShape(
 	ShapeConstRef srcShape,
