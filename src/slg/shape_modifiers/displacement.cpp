@@ -308,13 +308,16 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 	// Each submesh is rebuilt as a transient light view on the shape (sharing
 	// its canonical buffer, local data + map kept), so the per-buffer grouping
 	// below still sees one group per shape
-	std::vector<ExtTriangleMeshUPtr> views;
+	std::vector<ExtTriangleMeshUPtr> views(submeshes.size());
 	std::vector<ExtTriangleMesh *> work(submeshes.size());
-	for (std::size_t i = 0; i < submeshes.size(); ++i) {
-		auto &sm = submeshes[i].get();
-		views.push_back(MakeGlobalView(sm, srcShape));
-		work[i] = views.back().get();
-	}
+	// Disjoint slots: each iteration writes only views[i]/work[i]
+	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, submeshes.size()),
+		[&](const tbb::blocked_range<std::size_t> &r) {
+			for (std::size_t i = r.begin(); i < r.end(); ++i) {
+				views[i] = MakeGlobalView(submeshes[i].get(), srcShape);
+				work[i] = views[i].get();
+			}
+		});
 	std::unordered_map<const void *, std::vector<std::size_t>> groups;
 	for (std::size_t i = 0; i < work.size(); ++i)
 		groups[work[i]->GetVertexBuffer().Data()].push_back(i);
@@ -332,51 +335,126 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 		const std::size_t P = groupBuf.Count();
 		VertexBuffer disp(P);
 		disp.Set(groupBuf);
-		std::vector<Vector> accum(P, Vector(0.f, 0.f, 0.f));
-		std::vector<u_int> count(P, 0);
-		for (std::size_t idx : indices) {
-			ExtTriangleMesh &sm = submeshes[idx].get();
-			if (!sm.HasNormals())
-				sm.ComputeNormals();
-			if ((params.mapType == VECTOR_DISPLACEMENT) && !sm.HasUVs(params.uvIndex))
-				throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
-			VertexBuffer localDisp = ComputeDisplacedVertices(sm, dispMap, params);
+
+		// Phase 1 (parallel, disjoint slots): per-submesh displaced vertices
+		std::vector<VertexBuffer> localDisp(indices.size());
+		tbb::parallel_for(tbb::blocked_range<std::size_t>(0, indices.size()),
+			[&](const tbb::blocked_range<std::size_t> &r) {
+				for (std::size_t li = r.begin(); li < r.end(); ++li) {
+					ExtTriangleMesh &sm = submeshes[indices[li]].get();
+					if (!sm.HasNormals())
+						sm.ComputeNormals();
+					if ((params.mapType == VECTOR_DISPLACEMENT) && !sm.HasUVs(params.uvIndex))
+						throw std::runtime_error("Displacement shape for vector displacement can be used only with mesh having UVs defined");
+					localDisp[li] = ComputeDisplacedVertices(sm, dispMap, params);
+				}
+			});
+
+		// Ownership cardinality of the group, lockless/atomicless: T fixed
+		// chunks with one count array each, merged with a fixed pairwise tree
+		const std::size_t T = std::min<std::size_t>(8, std::max<std::size_t>(1, indices.size()));
+		std::vector<std::vector<u_int>> chunkCard(T, std::vector<u_int>(P, 0));
+		tbb::parallel_for(tbb::blocked_range<std::size_t>(0, T),
+			[&](const tbb::blocked_range<std::size_t> &r) {
+				for (std::size_t t = r.begin(); t < r.end(); ++t) {
+					const std::size_t s0 = indices.size() * t / T;
+					const std::size_t s1 = indices.size() * (t + 1) / T;
+					auto &cc = chunkCard[t];
+					for (std::size_t s = s0; s < s1; ++s) {
+						const auto &map = submeshes[indices[s]].get().GetVertexMap();
+						for (std::size_t l = 0; l < map.size(); ++l)
+							++cc[map[l]];
+					}
+				}
+			});
+		std::vector<u_int> card;
+		{
+			std::vector<std::vector<u_int>> level = std::move(chunkCard);
+			while (level.size() > 1) {
+				const std::size_t n = level.size();
+				const std::size_t half = n / 2;
+				tbb::parallel_for(tbb::blocked_range<std::size_t>(0, half),
+					[&](const tbb::blocked_range<std::size_t> &r) {
+						for (std::size_t i = r.begin(); i < r.end(); ++i) {
+							auto &dst = level[i];
+							const auto &src = level[i + half];  // pair (i, i+half) merged into slot i
+							for (std::size_t p = 0; p < P; ++p)
+								dst[p] += src[p];
+						}
+					});
+				if (n % 2)
+					level[half] = std::move(level[n - 1]);
+				level.resize(half + (n % 2));
+			}
+			card = std::move(level[0]);
+		}
+
+		// Phase 2a (parallel, disjoint): points owned by exactly ONE submesh
+		// are written directly (card == 1 => exactly one writer per point)
+		tbb::parallel_for(tbb::blocked_range<std::size_t>(0, indices.size()),
+			[&](const tbb::blocked_range<std::size_t> &r) {
+				for (std::size_t li = r.begin(); li < r.end(); ++li) {
+					ExtTriangleMesh &sm = submeshes[indices[li]].get();
+					const auto localVerts = sm.GetVertices();
+					const auto &map = sm.GetVertexMap();
+					const auto dispVerts = localDisp[li].GetObjects();
+					for (std::size_t l = 0; l < map.size(); ++l) {
+						const u_int g = map[l];
+						if (card[g] == 1)
+							disp[g] = groupBuf[g] + Vector(dispVerts[l] - localVerts[l]);
+					}
+				}
+			});
+		// Phase 2b (serial, seam points only, card >= 2): average the deltas.
+		// Seam points are few, so a small map is cheaper than P-sized arrays
+		std::unordered_map<u_int, std::pair<Vector, u_int>> seam;
+		for (std::size_t li = 0; li < indices.size(); ++li) {
+			ExtTriangleMesh &sm = submeshes[indices[li]].get();
 			const auto localVerts = sm.GetVertices();
 			const auto &map = sm.GetVertexMap();
-			for (std::size_t l = 0; l < localDisp.Count(); ++l) {
+			const auto dispVerts = localDisp[li].GetObjects();
+			for (std::size_t l = 0; l < map.size(); ++l) {
 				const u_int g = map[l];
-				accum[g] += Vector(localDisp[l] - localVerts[l]);
-				++count[g];
+				if (card[g] >= 2) {
+					auto &e = seam[g];
+					e.first += Vector(dispVerts[l] - localVerts[l]);
+					++e.second;
+				}
 			}
 		}
-		for (std::size_t g = 0; g < P; ++g)
-			if (count[g] > 0)
-				disp[g] = groupBuf[g] + accum[g] / count[g];
+		for (const auto &[g, acc] : seam)
+			disp[g] = groupBuf[g] + acc.first / acc.second;
+
 		displacedPerGroup.emplace(bufPtr, std::move(disp));
 	}
 
 	auto result = std::make_unique<Shape>(resultName,
 		displacedPerGroup[work[0]->GetVertexBuffer().Data()]);
 	const bool single = work.size() == 1;
-	u_int k = 0;
-	for (std::size_t wi = 0; wi < work.size(); ++wi) {
-		ExtTriangleMesh &sm = submeshes[wi].get();
-		const VertexBuffer &newVertices = displacedPerGroup[work[wi]->GetVertexBuffer().Data()];
-		// The sub-shape owns the displaced buffer (a Buffer copy shares the
-		// storage); the mesh is rebuilt COMPACTED on it through the submesh's
-		// own vertex map, so the result costs O(its own vertex count)
-		auto subShape = std::make_unique<Shape>(sm.GetName(), VertexBuffer(newVertices));
-		auto mesh = MakeCompactView(sm, *subShape, sm.GetVertexMap());
-		if (params.normalSmooth)
-			mesh->ComputeNormals();
-		mesh->SetName(single ? resultName : resultName + "i" + ToString(k));
-		mesh->SetShapeName(resultName);
-		subShape->AddSubmesh(std::move(mesh));
+	// Assembly (parallel, disjoint slots; adoption stays serial and ordered)
+	std::vector<ShapeUPtr> subShapes(work.size());
+	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, work.size()),
+		[&](const tbb::blocked_range<std::size_t> &r) {
+			for (std::size_t wi = r.begin(); wi < r.end(); ++wi) {
+				ExtTriangleMesh &sm = submeshes[wi].get();
+				const VertexBuffer &newVertices = displacedPerGroup[work[wi]->GetVertexBuffer().Data()];
+				// The sub-shape owns the displaced buffer (a Buffer copy shares
+				// the storage); the mesh is rebuilt COMPACTED on it through the
+				// submesh's own vertex map, so it costs O(its own vertex count)
+				auto subShape = std::make_unique<Shape>(sm.GetName(), VertexBuffer(newVertices));
+				auto mesh = MakeCompactView(sm, *subShape, sm.GetVertexMap());
+				if (params.normalSmooth)
+					mesh->ComputeNormals();
+				mesh->SetName(single ? resultName : resultName + "i" + ToString(wi));
+				mesh->SetShapeName(resultName);
+				subShape->AddSubmesh(std::move(mesh));
+				subShapes[wi] = std::move(subShape);
+			}
+		});
+	for (auto &subShape : subShapes)
 		// Adopt the whole sub-shape: the mesh becomes a submesh of the result
 		// and the sub-shape is kept alive (the mesh references it)
 		result->AddSubshape(std::move(subShape));
-		++k;
-	}
 
 	return result;
 }

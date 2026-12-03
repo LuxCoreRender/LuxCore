@@ -4268,21 +4268,50 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 			const size_t P = buf.Count();
 
 			// Cardinality of each canonical point: the number of submeshes
-			// of the group owning it. Scatter with atomics (the one allowed
-			// exception): the count is deterministic regardless of order
-			std::vector<std::atomic<u_int>> card(P);
-			for (size_t i = 0; i < P; ++i)
-				card[i].store(0, std::memory_order_relaxed);
-			tbb::parallel_for(tbb::blocked_range<size_t>(0, indices.size()),
+			// of the group owning it. Lockless/atomicless: the submeshes are
+			// split into T fixed chunks, each chunk scatters into its OWN
+			// count array (disjoint writes), then the T arrays are summed
+			// with a fixed pairwise tree merge (deterministic)
+			const size_t T = std::min<size_t>(8, std::max<size_t>(1, indices.size()));
+			std::vector<std::vector<u_int>> chunkCard(T, std::vector<u_int>(P, 0));
+			tbb::parallel_for(tbb::blocked_range<size_t>(0, T),
 				[&](const tbb::blocked_range<size_t> &r) {
-					for (size_t s = r.begin(); s < r.end(); ++s) {
-						// The ORIGINAL submesh's map (the view's map is the
-						// identity by construction): local -> canonical
-						const auto &map = submeshes[indices[s]].get().GetVertexMap();
-						for (size_t l = 0; l < map.size(); ++l)
-							card[map[l]].fetch_add(1, std::memory_order_relaxed);
+					for (size_t t = r.begin(); t < r.end(); ++t) {
+						const size_t s0 = indices.size() * t / T;
+						const size_t s1 = indices.size() * (t + 1) / T;
+						auto &cc = chunkCard[t];
+						for (size_t s = s0; s < s1; ++s) {
+							// The ORIGINAL submesh's map: local -> canonical
+							const auto &map = submeshes[indices[s]].get().GetVertexMap();
+							for (size_t l = 0; l < map.size(); ++l)
+								++cc[map[l]];
+						}
 					}
 				});
+			std::vector<u_int> card;
+			{   // fixed binary tree merge of the T chunk arrays (deterministic:
+				// pair (2i, 2i+1) merged into slot i at each level, odd leftover
+				// carried to the next level)
+				std::vector<std::vector<u_int>> level = std::move(chunkCard);
+				while (level.size() > 1) {
+					const size_t n = level.size();
+					const size_t half = n / 2;
+					// pair (i, i + half) merged into slot i
+					tbb::parallel_for(tbb::blocked_range<size_t>(0, half),
+						[&](const tbb::blocked_range<size_t> &r) {
+							for (size_t i = r.begin(); i < r.end(); ++i) {
+								auto &dst = level[i];
+								const auto &src = level[i + half];
+								for (size_t p = 0; p < P; ++p)
+									dst[p] += src[p];
+							}
+						});
+					if (n % 2)
+						level[half] = std::move(level[n - 1]);
+					level.resize(half + (n % 2));
+				}
+				card = std::move(level[0]);
+			}
 
 			// Compaction of the canonical buffer: points with cardinality 0
 			// (owned by no submesh) are dropped; the rest keep a new index.
@@ -4291,7 +4320,7 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 			proc.frozen.assign(P, 0);
 			size_t newCount = 0;
 			for (size_t p = 0; p < P; ++p) {
-				const u_int c = card[p].load(std::memory_order_relaxed);
+				const u_int c = card[p];
 				if (c == 0)
 					continue;  // sanity: unused canonical point
 				proc.oldToNew[p] = (u_int)newCount;

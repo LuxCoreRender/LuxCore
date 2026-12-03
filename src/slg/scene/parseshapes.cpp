@@ -640,15 +640,17 @@ luxrays::ShapeUPtr CreateShapeModifier(
 	);
 	const Shape &srcShape = resolver.GetSourceShape(sourceName);
 	const bool single = srcShape.GetSubmeshCount() == 1;
-	// Refine every per-submesh modifier result
-	std::vector<ShapeUPtr> subs;
-	subs.reserve(modifiers.size());
+	// Refine every per-submesh modifier result (parallel, disjoint slots: each
+	// modifier is refined exactly once, into subs[i])
+	std::vector<ShapeUPtr> subs(modifiers.size());
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, modifiers.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i)
+				subs[i] = modifiers[i]->Refine(scene);
+		});
 	size_t totalVerts = 0;
-	for (ShapeModifierUPtr &shape : modifiers) {
-		ShapeUPtr sub = shape->Refine(scene);
+	for (const auto &sub : subs)
 		totalVerts += sub->GetVertices().Count();
-		subs.push_back(std::move(sub));
-	}
 	// Merge all the result sub-shape buffers into ONE canonical buffer owned
 	// by the result Shape: a registered submesh's vertex map must index the
 	// Shape's buffer (a mesh never owns its points directly)
@@ -663,24 +665,38 @@ luxrays::ShapeUPtr CreateShapeModifier(
 		}
 	}
 	auto result = std::make_unique<Shape>(shapeName, std::move(merged));
-	u_int k = 0;
-	size_t offset = 0;
-	for (auto &sub : subs) {
-		auto &srcMesh = sub->GetSubmeshes()[0].get();
-		// Compose the submesh's own map (into its sub-shape buffer) with the
-		// buffer offset -> a map into the result Shape's merged buffer
-		const std::vector<u_int> &ownMap = srcMesh.GetVertexMap();
-		std::vector<u_int> map(ownMap.size());
-		for (size_t l = 0; l < ownMap.size(); ++l)
-			map[l] = ownMap[l] + (u_int)offset;
-		// Rebuild the submesh on the result Shape (compacted by the ctor)
-		auto mesh = MakeCompactView(srcMesh, *result, map, (u_int)offset);
-		mesh->SetName(single ? shapeName : shapeName + "i" + ToString(k));
-		mesh->SetShapeName(shapeName);
-		result->AddSubmesh(std::move(mesh));
-		offset += sub->GetVertices().Count();
-		++k;
+	// Buffer offset of each sub-shape in the merged buffer (serial prefix sum)
+	std::vector<size_t> offsets(subs.size());
+	{
+		size_t offset = 0;
+		for (size_t i = 0; i < subs.size(); ++i) {
+			offsets[i] = offset;
+			offset += subs[i]->GetVertices().Count();
+		}
 	}
+	// Rebase each submesh on the result Shape (parallel, disjoint slots), then
+	// register serially in source order
+	std::vector<luxrays::ExtTriangleMeshUPtr> meshes(subs.size());
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, subs.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				auto &srcMesh = subs[i]->GetSubmeshes()[0].get();
+				const size_t offset = offsets[i];
+				// Compose the submesh's own map (into its sub-shape buffer) with
+				// the buffer offset -> a map into the result Shape's buffer
+				const std::vector<u_int> &ownMap = srcMesh.GetVertexMap();
+				std::vector<u_int> map(ownMap.size());
+				for (size_t l = 0; l < ownMap.size(); ++l)
+					map[l] = ownMap[l] + (u_int)offset;
+				// Rebuild the submesh on the result Shape (compacted)
+				auto mesh = MakeCompactView(srcMesh, *result, map, (u_int)offset);
+				mesh->SetName(single ? shapeName : shapeName + "i" + ToString(i));
+				mesh->SetShapeName(shapeName);
+				meshes[i] = std::move(mesh);
+			}
+		});
+	for (auto &mesh : meshes)
+		result->AddSubmesh(std::move(mesh));
 
 	return result;
 }
