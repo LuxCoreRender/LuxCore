@@ -337,7 +337,10 @@
 // seams - e.g. under the ears and the chin of a Blender monkey - are exactly
 // where the frozen points cluster; letting the seam edges weld INTO the
 // frozen points removes the fine grain bands those seams would otherwise
-// leave along themselves.
+// leave along themselves. For the same reason, preserveBorder runs on the
+// REAL shape borders (an edge used by one triangle only across all the
+// submeshes of the shape - a hole), not on the per-view border flags, which
+// would also mark the island seams and block their adjacent triangles.
 
 namespace {
 
@@ -541,6 +544,20 @@ public:
 		if (frozen.size() != GetVertexCount())
 			throw std::runtime_error("Simplify: frozen vertex mask size mismatch");
 		vertexFrozen.assign(frozen.begin(), frozen.end());
+	}
+
+	// Replace the border flags computed by UpdateMesh(0) on this mesh ALONE
+	// (which mark the island boundaries too) with the REAL shape borders: an
+	// edge used by one triangle only across ALL the submeshes of the shape
+	// (a hole in the shape). Island seams are used once per submesh but
+	// twice in the shape - their points are frozen, i.e. interior - and
+	// with preserveBorder they must not block the collapse of the
+	// seam-adjacent triangles. Call after InitRun: the later iterations do
+	// not recompute the border flags
+	void OverrideBorderMask(const std::vector<char> &border) {
+		if (border.size() != GetVertexCount())
+			throw std::runtime_error("Simplify: border mask size mismatch");
+		vertexBorder.assign(border.begin(), border.end());
 	}
 
 	// The export: the final compaction and the mesh construction are
@@ -4272,6 +4289,39 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 	// export's survivors (view-local) are translated back to old canonical.
 	const bool single = subCount == 1;
 
+	// REAL shape borders per group: an edge (canonical vertex pair) used by
+	// one triangle only across ALL the submeshes of the group is a real
+	// border (a hole in the shape). Island seams are used once per submesh
+	// but twice in the shape, so they are NOT real borders (their points
+	// are frozen). Computed from the global views, whose triangles index
+	// the canonical buffer directly
+	std::vector<std::vector<char>> groupRealBorder(groupIndices.size());
+	for (size_t g = 0; g < groupIndices.size(); ++g) {
+		const auto &indices = groupIndices[g];
+		const size_t P = views[indices[0]]->GetVertexBuffer().Count();
+		std::unordered_map<std::uint64_t, u_int> edgeCount;
+		for (size_t s : indices) {
+			const auto tris = views[s]->GetTrianglesAsInts();
+			for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+				for (u_int c = 0; c < 3; ++c) {
+					u_int a = tris[t + c];
+					u_int b = tris[t + (c + 1) % 3];
+					if (a > b)
+						std::swap(a, b);
+					++edgeCount[(std::uint64_t(a) << 32) | b];
+				}
+			}
+		}
+		std::vector<char> rb(P, 0);
+		for (const auto &[key, cnt] : edgeCount) {
+			if (cnt == 1) {
+				rb[(u_int)(key >> 32)] = 1;
+				rb[(u_int)(key & 0xffffffffu)] = 1;
+			}
+		}
+		groupRealBorder[g] = std::move(rb);
+	}
+
 	// Per-submesh engines, initialized on their view (quadrics, corner
 	// errors, border flags); frozen mask in view-local indices
 	size_t totalTris = 0;
@@ -4282,7 +4332,8 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 		[&](const tbb::blocked_range<size_t> &r) {
 			for (size_t i = r.begin(); i < r.end(); ++i) {
 				ExtTriangleMesh &view = *views[i];
-				const GroupProc &proc = procs[groupIndex.at(view.GetVertexBuffer().Data())];
+				const size_t g = groupIndex.at(view.GetVertexBuffer().Data());
+				const GroupProc &proc = procs[g];
 				const auto &viewMap = view.GetVertexMap();  // view-local -> old canonical
 
 				// Frozen mask in view-local indices
@@ -4293,6 +4344,14 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 				auto engine = std::make_unique<Simplify>(view);
 				engine->SetFrozenVertices(frozenLocal);
 				engine->InitRun(camera, edgeScreenSize, preserveBorder);
+				// Real shape borders, not the per-view island borders:
+				// preserveBorder protects the holes of the shape only, the
+				// island seams are interior (their points are frozen)
+				const std::vector<char> &rb = groupRealBorder[g];
+				std::vector<char> borderLocal(viewMap.size());
+				for (size_t l = 0; l < viewMap.size(); ++l)
+					borderLocal[l] = rb[viewMap[l]];
+				engine->OverrideBorderMask(borderLocal);
 				engines[i] = std::move(engine);
 			}
 		});
