@@ -42,8 +42,10 @@ public:
 	// -- they are never removed and never move: an edge removing one is
 	// rejected, and an edge collapsing into one has its collapse point
 	// forced to its exact position, so the per-submesh engines stay
-	// independent and a shared E is well defined. Points owned by no
-	// submesh (cardinality 0) are dropped
+	// independent and a shared E is well defined. preserveBorder protects
+	// the real shape borders only (edges used once across all the
+	// submeshes), not the per-submesh island seams, which are interior.
+	// Points owned by no submesh (cardinality 0) are dropped
 	// from the result buffer. Returns the result Shape (one buffer, one
 	// result submesh per source submesh, in order).
 	static luxrays::ShapeUPtr ApplyToShape(
