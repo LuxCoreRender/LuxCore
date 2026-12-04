@@ -312,6 +312,25 @@
 //    straight into the output buffers (no compacted intermediate
 //    state, no export copy, and the internal only fields are not
 //    compacted at all - nothing reads them after the loop).
+//
+// Shape-level mode (SimplifyShape2::ApplyToShape, the only driver of this
+// engine): a Shape can have several submeshes, and the error threshold E
+// must be THE SAME for every one of them - a per-submesh count target
+// would stop each submesh at its own error E_i and leave a visibly
+// heterogeneous granularity (flat submeshes refined far below the error
+// of the detailed ones). The run therefore works on the MERGED candidate
+// error pool of all the submeshes: each generation surveys the pool of
+// every submesh (InitRun + SurveyErrorKeys, parallel over the submeshes),
+// merges and sorts the error words into one global pool, and takes ONE
+// global rank cut whose error rank defines E; every submesh then drains
+// at that same fixed E (DrainAtError) until homogeneous at E. The target
+// property is a GLOBAL triangle budget over the whole shape, used only
+// to calibrate the cut (same 0.55 amplification guess, same
+// recalibration-on-stall), not a per-submesh count. This is well defined
+// because the frozen points (shared by several submeshes, cardinality >=
+// 2 over the canonical buffer) are never collapse endpoints and never
+// move: the per-submesh engines stay geometrically independent, so a
+// shared E changes nothing to their conflict machinery.
 
 namespace {
 
@@ -641,36 +660,26 @@ public:
 		return shape;
 	}
 
-	void Decimate(const float targetTriangleCount, CameraConstRef scnCamera,
-			const float screenSize, const bool border) {
+	// --- Shape-level mode: one GLOBAL error threshold E shared by all the
+	// submeshes of a Shape (driven by SimplifyShape2::ApplyToShape) ------
+	//
+	// The selection stays error driven and organized in generations, but
+	// the rank cut of a generation is taken ONCE over the MERGED candidate
+	// error pool of ALL the submeshes (see ApplyToShape), so the threshold
+	// E is the SAME for every submesh: the granularity of the result is
+	// error-homogeneous over the whole shape, instead of count-homogeneous
+	// per submesh. The frozen points (shared by several submeshes) are
+	// never collapse endpoints and never move, so the per-submesh engines
+	// stay geometrically independent and a shared E is well defined.
+	// Each generation then drains every submesh at that fixed E until the
+	// mesh is homogeneous at E (no collapse cheaper than E remains).
 
-		// Call the original algorithm as fallback
+	// Initialize the run state (quadrics, corner errors, border flags)
+	// without collapsing anything
+	void InitRun(CameraConstPtr scnCamera, const float screenSize, const bool border) {
 		preserveBorder = border;
-		camera = &scnCamera;
+		camera = scnCamera;
 		edgeScreenSize = screenSize;
-
-		// The selection is error driven and organized in generations.
-		// The first iteration of a generation keeps a rank cut of the
-		// lowest error candidates and the error at that rank (E)
-		// becomes the fixed threshold of the generation: every
-		// candidate below E is collapsed until none is left (or until
-		// the target triangle count is reached, whichever comes
-		// first). The flat regions cascade (a collapse makes its
-		// neighbors cheaper), the detailed ones keep their triangles,
-		// and the drain ends with the homogeneous error property at
-		// E: no collapse cheaper than E remains anywhere in the mesh.
-		//
-		// A drain can end above the target: the mesh keeps its
-		// detailed regions. The run then starts a new generation with
-		// a higher rank cut, recalibrated from the cascade the
-		// previous generation measured (its deletions per candidate
-		// of its first batch), so the run converges on the target
-		// from above - see the recalibration at the stall points
-		// below
-		// The state carried across the iterations: the run totals,
-		// the threshold of the current generation and the
-		// bookkeeping of its recalibration (see GenerationState)
-		GenerationState gen;
 
 		// Init (the byte fill lowers to memset, like the assigns below)
 		triangleDeleted.assign(GetTriangleCount(), false);
@@ -682,230 +691,110 @@ public:
 		vertexScreenValid.assign(GetVertexCount(), false);
 		vertexScreenVisible.assign(GetVertexCount(), false);
 
+		deletedTriangles = 0;
+		runIteration = 0;
+		++invalidationGen;
+		PrecomputeScreenProjections();
+		UpdateMesh(0);
 		// The live triangle count of the run: the deferred compactions
 		// leave the deleted triangles in the arrays (skipped by the
 		// passes through their flags), so the array count still
 		// carries them and the live estimate subtracts them
-		gen.startTriangleCount = GetTriangleCount() - uncompactedDeletions;
-		deletedTriangles = 0;
+		runStartTriangleCount = GetTriangleCount() - uncompactedDeletions;
+		runTotalDeletedTriangles = 0;
+	}
 
-		// The rank cut of the first generation in relation with the
-		// target: it is only a guess - the kept(cut) relation is
-		// convex and mesh dependent (measured: a 0.40 cut ended a
-		// drain at 0.22 of Lucy but a 0.18 cut at 0.42, while the
-		// plane follows an almost proportional relation), so no fixed
-		// formula can land a drain on an arbitrary target. The guess
-		// divides the target fraction by the amplification measured
-		// on the stress scenes (0.55: a cut of R ended the drain at
-		// about 0.55R of the mesh), which biases the first generation
-		// toward the aggressive side - the early stop of the loop
-		// trims any overshoot below the target, while a too lax
-		// threshold is the one way to stall above it - and a stalled
-		// generation is recalibrated on its own measurement anyway
-		// (below). Capped at 1 - keeping the whole first batch is the
-		// maximum aggression
-		constexpr float cascadeAmplification = 0.55f;
-		gen.generationCandidatePercent = std::min(1.f,
-				(targetTriangleCount / float(gen.startTriangleCount)) / cascadeAmplification);
+	// The sorted error words of the whole CURRENT candidate pool (the
+	// collect at an infinite threshold). The full evaluation path is
+	// forced: the incremental cache is dropped first, its kept list is
+	// filtered at the previous threshold and would hide the candidates
+	// above it
+	std::vector<std::uint32_t> SurveyErrorKeys() {
+		++invalidationGen;
+		++runIteration;
+		PrecomputeScreenProjections();
+		UpdateMesh(runIteration);
+		evalCacheActive = false;
+		// Force the full re-evaluation: the neighborhood version check of
+		// the evaluation would otherwise skip the records whose corners did
+		// not change since the last evaluation (or since the init), and the
+		// survey must see the WHOLE current pool, not the maintained
+		// records. The ctor's 0xffffffff marker can never match a vertex
+		// version counter
+		std::fill(triangleNV.begin(), triangleNV.end(), 0xffffffffu);
+		ScalableVector<u_int> touchedTriangles = EvaluateCandidates();
+		CollectedCandidates collected = CollectCandidates(touchedTriangles, true, 0.f);
+		std::vector<std::uint32_t> keys(collected.keys.size());
+		tbb::parallel_for(size_t(0), keys.size(), [&](size_t k) {
+			keys[k] = static_cast<std::uint32_t>(collected.keys[k].key >> 32);
+		});
+		tbb::parallel_sort(keys.begin(), keys.end());
+		return keys;
+	}
 
-		// The recalibration of a stalled generation: the drain has
-		// ended (nothing below E collapses anymore) but the mesh is
-		// still above the target. The next generation gets a higher
-		// threshold through a new rank cut, sized so that the cascade
-		// the stalled generation measured covers exactly the
-		// remaining work. Returns false when the run must stop
-		// instead: the target is reached, or the mesh has no collapse
-		// left at any error
-		const auto startNextGeneration = [&]() -> bool {
-			const size_t liveTriangleCount = gen.startTriangleCount - gen.totalDeletedTriangles;
-			if (liveTriangleCount <= targetTriangleCount)
-				return false;
-
-			const float remainingTriangleCount =
-					float(liveTriangleCount) - targetTriangleCount;
-			// The measured cascade of the stalled generation: its
-			// deletions per candidate of its first batch
-			const float cascade = (gen.generationFirstBatchCount > 0) ?
-					float(gen.generationDeletedTriangles) / float(gen.generationFirstBatchCount) : 0.f;
-
-			if (cascade > 0.f) {
-				// The first batch of the next generation: the
-				// remaining work divided by the measured cascade,
-				// as a rank of the current pool
-				const float neededCandidateCount = remainingTriangleCount / cascade;
-				gen.generationCandidatePercent = std::min(1.f,
-						neededCandidateCount / float(gen.lastCandidatePoolCount));
-			} else if (gen.generationCandidatePercent < 1.f) {
-				// Nothing below the threshold collapsed: the mesh has
-				// no collapsible candidate left under E, and the size
-				// of the step above E is unknown. Double the rank - a
-				// bounded search for the collapsible band - until the
-				// whole pool is kept
-				gen.generationCandidatePercent = std::min(1.f, gen.generationCandidatePercent * 2.f);
-			} else {
-				// The whole pool was kept and nothing collapsed: the
-				// mesh topology can not reach the target
-				SDL_LOG("Simplify: No collapse remains anywhere in the mesh ("
-						<< liveTriangleCount << " triangles left, " << targetTriangleCount
-						<< " wanted) - stopping above the target");
-				return false;
-			}
-
-			SDL_LOG("Simplify: The drain ended above the target ("
-					<< liveTriangleCount << " triangles left, " << targetTriangleCount
-					<< " wanted) - new generation with a "
-					<< (boost::format("%.3g") % (gen.generationCandidatePercent * 100.f))
-					<< "% rank cut");
-			gen.generationStart = true;
-			return true;
-		};
-
-		// Main iteration loop. There is no iteration limit: the loop
-		// ends when the target triangle count is reached, or when a
-		// drain stalls above the target and the mesh has no collapse
-		// left at any error (the whole pool was kept and nothing
-		// collapsed). The stall of a drain above the target starts
-		// the next generation instead of ending the run
-		for (size_t iteration = 0;; ++iteration) {
-			if (gen.startTriangleCount - gen.totalDeletedTriangles <= targetTriangleCount)
-				break;
-
-			// The first iteration of a generation materializes every
-			// candidate and takes the rank cut that defines the new
-			// threshold. The flag is consumed here: the rest of the
-			// iteration runs as the first drain step of the new
-			// threshold
-			const bool generationFirstIteration = gen.generationStart;
-			gen.generationStart = false;
-			// A new generation raises the threshold: the kept list of
-			// the incremental collect was maintained against the old
-			// one (its survivors stay unconditionally), so it is
-			// dropped here and rebuilt under the new threshold when
-			// the drain crosses the activation share again
-			if (generationFirstIteration)
-				evalCacheActive = false;
-
-			const double iterationStartTime = WallClockTime();
-
-			// A new generation for the star invalidation dedup: the
-			// per vertex counters of the previous iterations are all
-			// lower
+	// One drain at a fixed error threshold E: every iteration selects
+	// everything at or below E (the fold of the collect, no rank cut)
+	// and collapses it, until the mesh is homogeneous at E (an iteration
+	// that deletes nothing, or an empty kept batch). Returns the
+	// deletions of the drain
+	size_t DrainAtError(const float errorThreshold) {
+		GenerationState gen;
+		gen.startTriangleCount = runStartTriangleCount;
+		gen.errorThreshold = errorThreshold;
+		gen.totalDeletedTriangles = runTotalDeletedTriangles;
+		size_t drainDeleted = 0;
+		size_t initialKept = 0;
+		for (;;) {
 			++invalidationGen;
-
-			// The screen projection precompute the edge error
-			// initialization of the mesh update below reads (the
-			// method carries the full rationale)
+			++runIteration;
 			PrecomputeScreenProjections();
+			UpdateMesh(runIteration);
 
-			double stepStartTime = WallClockTime();
-
-			// Step 1 of the notice: the mesh update
-			// Compact the deleted triangles (iteration > 0), rebuild the vertex
-			// references and clear the dirty flags (quadrics, edge errors and
-			// border flags are initialized once, at iteration 0)
-			const bool deferredUpdate = UpdateMesh(iteration);
-			SDL_LOG("Simplify: Mesh " << (iteration == 0 ? "initialized" : "updated") << " in "
-				<< (boost::format("%.3f") % (WallClockTime() - stepStartTime)) << "secs"
-				<< (deferredUpdate ? " (deferred)" : ""));
-
-			// Step 2 of the notice: the candidate evaluation and the
-			// collect
-			stepStartTime = WallClockTime();
 			ScalableVector<u_int> touchedTriangles = EvaluateCandidates();
-			CollectedCandidates collected = CollectCandidates(touchedTriangles,
-					generationFirstIteration, gen.errorThreshold);
-			SDL_LOG("Simplify: Found " << collected.poolCount << " edge candidates in "
-				<< (boost::format("%.3f") % (WallClockTime() - stepStartTime)) << "secs");
-			// The pool of the last collect: the denominator of the
-			// recalibrated rank cut at a stall
-			gen.lastCandidatePoolCount = collected.poolCount;
-
-			// Step 3 of the notice: the selection. The first
-			// iteration of a generation takes the rank cut that
-			// defines the threshold E of its drain; the others keep
-			// everything at or below E (the fold of the collect). The
-			// evaluation cache activates here too, when the kept
-			// batch falls below one percent of the live mesh
-			SelectedCandidates selected = SelectCandidates(gen, std::move(collected),
-					generationFirstIteration);
-
+			CollectedCandidates collected = CollectCandidates(
+					touchedTriangles, false, errorThreshold);
+			SelectedCandidates selected = SelectCandidates(gen, std::move(collected), false);
+			if (initialKept == 0)
+				initialKept = selected.keptCount;
 			// The mesh dependent halt of the drain: the kept batch has
-			// fallen below a negligible remnant of the one that
-			// defined the error threshold (one ten thousandth of it) -
-			// the remaining iterations would delete an insignificant
-			// share of the mesh at the full cost of one. The halt can
-			// not fire on a productive drain (the batch stays within
-			// orders of magnitude of the reference until the natural
-			// end) and can not fire at all when the first batch is
-			// small (one ten thousandth of it is below one candidate),
-			// so it only engages where the tail is expensive: the
-			// large meshes
+			// fallen below one ten thousandth of the first one - the
+			// remaining iterations would delete an insignificant share
+			// of the mesh at the full cost of one
 			if (selected.keptCount > 0 &&
-					selected.keptCount < gen.initialKeptCandidateCount / 10000) {
+					selected.keptCount < initialKept / 10000) {
 				SDL_LOG("Simplify: The kept batch (" << selected.keptCount
 					<< ") has fallen below one ten thousandth of the initial one ("
-					<< gen.initialKeptCandidateCount << ") - stopping the drain");
-				// The drain of the generation is over: the current
-				// batch is dropped (it would delete an insignificant
-				// share of the mesh) and the recalibration starts a
-				// new generation or ends the run
-				if (!startNextGeneration())
-					break;
-				continue;
+					<< initialKept << ") - stopping the drain");
+				break;
 			}
+			if (selected.keptCount == 0)
+				break;  // homogeneous at E: nothing cheaper remains
 
-			// Step 4 of the notice: the deferral
-			// Defer the region boundary candidates: the closures of
-			// the main batch are then confined to the regions (and no
-			// longer giant). The deferred strip is processed as a
-			// second wave of the same iteration, so no candidate is
-			// ever stranded (the strip used to come back with the next
-			// iteration, but a strip whose neighborhood keeps region
-			// spanning triangles is re-deferred forever: it freezes at
-			// its initial density and stays visible along the region
-			// grid)
-			stepStartTime = WallClockTime();
 			ScalableVector<SimplifyRef> stripCandidates;
-			const size_t deferredCandidates = DeferBoundaryCandidates(selected.candidates, stripCandidates);
-			if (deferredCandidates > 0)
-				SDL_LOG("Simplify: Deferred " << deferredCandidates << " region boundary candidates ("
-					<< selected.candidates.size() << " kept) in "
-					<< (boost::format("%.3f") % (WallClockTime() - stepStartTime)) << "secs");
-
-			// Steps 5 and 6 of the notice: the closure computation of
-			// the candidates and the two collapse waves (the main
-			// batch first, then the deferred region boundary strip)
+			DeferBoundaryCandidates(selected.candidates, stripCandidates);
 			const u_int iterationDeletedTriangles =
 					CollapseCandidateWaves(selected.candidates, stripCandidates);
-			gen.totalDeletedTriangles += iterationDeletedTriangles;
-			SDL_LOG("Simplify iteration " << iteration << " (" << selected.candidates.size() << " edge candidates, deleted "
-				<< iterationDeletedTriangles << "/" << gen.totalDeletedTriangles << " of " << gen.startTriangleCount
-				<< " triangles) in " << (boost::format("%.3f") % (WallClockTime() - iterationStartTime)) << "secs");
-			// The deletions of the generation's drain so far, for the
-			// recalibration at a stall
-			gen.generationDeletedTriangles += iterationDeletedTriangles;
-			// An iteration that deletes nothing ends the drain of
-			// the generation: the threshold is fixed and the deferred
-			// candidates are processed in the same iteration, so the
-			// errors can only change with the collapses - the next
-			// iterations would repeat the same selection
-			if (iterationDeletedTriangles == 0) {
-				// The homogeneous error certificate of the
-				// generation: no collapse cheaper than the threshold
-				// remains anywhere in the mesh
-				if (selected.keptCount == 0)
-					SDL_LOG("Simplify: No collapse below the error threshold "
-						<< (boost::format("%.3g") % gen.errorThreshold) << " remains (homogeneous error reached)");
-				// The recalibration starts a new generation above
-				// the target, or ends the run
-				if (!startNextGeneration())
-					break;
-				continue;
-			}
+			drainDeleted += iterationDeletedTriangles;
+			runTotalDeletedTriangles += iterationDeletedTriangles;
+			gen.totalDeletedTriangles = runTotalDeletedTriangles;
+			if (iterationDeletedTriangles == 0)
+				break;
 		}
-		// The final compaction and the export are fused: the caller
-		// takes the mesh over through ExportExtMesh, which gathers
-		// the surviving records straight into the output buffers
+		SDL_LOG("Simplify: Drain at E=" << (boost::format("%.6g") % errorThreshold)
+			<< " deleted " << drainDeleted << " triangles, "
+			<< GetLiveTriangleCount() << " of " << runStartTriangleCount << " left");
+		return drainDeleted;
+	}
+
+	// The live triangle count of the current state
+	size_t GetLiveTriangleCount() const {
+		return runStartTriangleCount - runTotalDeletedTriangles;
+	}
+
+	// The inverse of the order preserving transformation of ErrorKeyOf
+	static float ErrorKeyToFloat(const std::uint32_t key) {
+		const std::uint32_t bits = (key & 0x80000000u) ? (key ^ 0x80000000u) : ~key;
+		return std::bit_cast<float>(bits);
 	}
 
 private:
@@ -931,12 +820,9 @@ private:
 		SimplifyRef ref;
 	};
 
-	// The state carried across the iterations of Decimate: the
-	// run totals, the threshold of the current generation and
-	// the bookkeeping of its recalibration. The step methods
-	// read and write it, and the recalibration
-	// (startNextGeneration in Decimate) resets the bookkeeping
-	// at every new generation
+	// The state carried across the iterations of a drain (DrainAtError):
+	// the run totals and the threshold of the drain. The step methods
+	// read and write it
 	struct GenerationState {
 		// The live triangle count of the run: the deferred
 		// compactions leave the deleted triangles in the arrays
@@ -1771,6 +1657,14 @@ private:
 	// value are the principle 2 idempotent shared writes
 	ScalableVector<u_int> vertexInvalidatedGen;
 	u_int invalidationGen = 1;
+	// Run state of the shape-level mode (InitRun / SurveyErrorKeys /
+	// DrainAtError): the iteration counter of the run, the live triangle
+	// count at the run start and the deletions of the whole run (the
+	// deferred compactions leave the deleted triangles in the arrays, so
+	// the live estimate subtracts them)
+	size_t runIteration = 0;
+	size_t runStartTriangleCount = 0;
+	size_t runTotalDeletedTriangles = 0;
 	// The deferred reference rebuild accounting: the star segments
 	// appended since the last rebuild (merged into the reference base
 	// at the end of every collapse phase; their superseded entries and
@@ -4322,12 +4216,23 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 	}
 	auto result = std::make_unique<Shape>(resultName, std::move(resultBuf));
 
-	// Simplify each submesh separately, in parallel. The engine runs on the
-	// light view (local vertex indices); the frozen mask is canonical, so it
-	// is translated to view-local through the view's vertex map, and the
+	// Shape-level simplify: ONE global error threshold E shared by all the
+	// submeshes, so the granularity of the result is error-homogeneous over
+	// the whole shape. The target is a GLOBAL triangle budget: it
+	// calibrates E once per generation through a rank cut of the merged
+	// candidate error pool of all the submeshes (phase 1 below); every
+	// submesh then drains at that same E (phase 2). The engines run on the
+	// light views (local vertex indices); the frozen mask is canonical, so
+	// it is translated to view-local through the view's vertex map, and the
 	// export's survivors (view-local) are translated back to old canonical.
 	const bool single = subCount == 1;
-	std::vector<ExtTriangleMeshUPtr> resultMeshes(subCount);
+
+	// Per-submesh engines, initialized on their view (quadrics, corner
+	// errors, border flags); frozen mask in view-local indices
+	size_t totalTris = 0;
+	for (size_t i = 0; i < subCount; ++i)
+		totalTris += views[i]->GetTotalTriangleCount();
+	std::vector<std::unique_ptr<Simplify>> engines(subCount);
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
 		[&](const tbb::blocked_range<size_t> &r) {
 			for (size_t i = r.begin(); i < r.end(); ++i) {
@@ -4340,13 +4245,108 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 				for (size_t l = 0; l < viewMap.size(); ++l)
 					frozenLocal[l] = proc.frozen[viewMap[l]];
 
-				Simplify engine(view);
-				engine.SetFrozenVertices(frozenLocal);
-				const u_int targetCount = std::max(1u, Floor2UInt(
-					(float)view.GetTotalTriangleCount() * target));
-				engine.Decimate(targetCount, *camera, edgeScreenSize, preserveBorder);
+				auto engine = std::make_unique<Simplify>(view);
+				engine->SetFrozenVertices(frozenLocal);
+				engine->InitRun(camera, edgeScreenSize, preserveBorder);
+				engines[i] = std::move(engine);
+			}
+		});
+
+	// Generations over the MERGED candidate error pool of all the submeshes:
+	// each generation takes one global rank cut (whose error rank defines
+	// E) over the merged pool, then every submesh drains at that same E.
+	// The loop stops when the global live count reaches the target budget,
+	// when the pool is empty, or when a generation collapses nothing (the
+	// mesh topology can not go lower). Bounded at 16 generations
+	const float globalTarget = target * (float)totalTris;
+	// The rank cut of the first generation in relation with the target:
+	// same guess as the single mesh mode - the target fraction divided by
+	// the amplification measured on the stress scenes (0.55: a cut of R
+	// ended the drain at about 0.55R of the mesh), capped at 1
+	constexpr float cascadeAmplification = 0.55f;
+	float generationCandidatePercent = std::min(1.f,
+			(globalTarget / float(totalTris)) / cascadeAmplification);
+	for (int generation = 0; generation < 16; ++generation) {
+		// Phase 1: survey the current candidate pool of every submesh
+		// (parallel) and merge the error words into one global pool
+		std::vector<std::vector<std::uint32_t>> pools(subCount);
+		tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
+			[&](const tbb::blocked_range<size_t> &r) {
+				for (size_t i = r.begin(); i < r.end(); ++i)
+					pools[i] = engines[i]->SurveyErrorKeys();
+			});
+		size_t poolTotal = 0;
+		for (const auto &p : pools)
+			poolTotal += p.size();
+		if (poolTotal == 0)
+			break;  // no collapse candidate left anywhere
+		std::vector<std::uint32_t> globalKeys(poolTotal);
+		{
+			size_t offset = 0;
+			for (size_t i = 0; i < subCount; ++i) {
+				std::copy(pools[i].begin(), pools[i].end(), globalKeys.begin() + offset);
+				offset += pools[i].size();
+			}
+		}
+		tbb::parallel_sort(globalKeys.begin(), globalKeys.end());
+
+		// The global rank cut: the error at the cut rank is E, the SAME
+		// threshold for every submesh of the shape
+		const size_t rank = std::max<size_t>(1,
+				Floor2UInt(poolTotal * generationCandidatePercent));
+		const float E = Simplify::ErrorKeyToFloat(globalKeys[std::min(rank, poolTotal) - 1]);
+		SDL_LOG("Simplify: global generation " << generation << " - rank cut "
+			<< (boost::format("%.3g") % (generationCandidatePercent * 100.f))
+			<< "% of " << poolTotal << " candidates over " << subCount
+			<< " submeshes -> global error threshold E = "
+			<< (boost::format("%.6g") % E));
+
+		// Phase 2: drain every submesh at the same E (parallel; the
+		// submeshes are independent, the frozen points never move)
+		std::vector<size_t> genDeleted(subCount);
+		tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
+			[&](const tbb::blocked_range<size_t> &r) {
+				for (size_t i = r.begin(); i < r.end(); ++i)
+					genDeleted[i] = engines[i]->DrainAtError(E);
+			});
+		size_t totalDeleted = 0;
+		size_t live = 0;
+		for (size_t i = 0; i < subCount; ++i) {
+			totalDeleted += genDeleted[i];
+			live += engines[i]->GetLiveTriangleCount();
+		}
+		SDL_LOG("Simplify: global generation " << generation << " deleted "
+			<< totalDeleted << " triangles, " << live << " of " << totalTris
+			<< " left (target " << globalTarget << ")");
+		if (live <= globalTarget)
+			break;
+		if (totalDeleted == 0)
+			break;  // nothing collapses below E anymore anywhere
+
+		// Recalibrate the next cut from the cascade this generation
+		// measured (its deletions per candidate of the cut), like the
+		// single mesh mode; double it when nothing cascaded (a bounded
+		// search for the collapsible band)
+		const float cascade = float(totalDeleted) / float(rank);
+		if (cascade > 0.f) {
+			const float needed = (float(live) - globalTarget) / cascade;
+			generationCandidatePercent = std::min(1.f, needed / float(poolTotal));
+		} else {
+			generationCandidatePercent = std::min(1.f, generationCandidatePercent * 2.f);
+		}
+	}
+
+	// Export each submesh's result and rebase it on the result Shape
+	std::vector<ExtTriangleMeshUPtr> resultMeshes(subCount);
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, subCount),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				ExtTriangleMesh &view = *views[i];
+				const GroupProc &proc = procs[groupIndex.at(view.GetVertexBuffer().Data())];
+				const auto &viewMap = view.GetVertexMap();  // view-local -> old canonical
+
 				std::vector<u_int> survivors;  // export-local -> view-local
-				ShapeUPtr subShape = engine.ExportExtMesh(&survivors);
+				ShapeUPtr subShape = engines[i]->ExportExtMesh(&survivors);
 				auto &subMesh = subShape->GetSubmeshes()[0].get();
 
 				// Compose: export-local -> view-local -> old canonical -> new

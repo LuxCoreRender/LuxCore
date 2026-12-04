@@ -31,10 +31,17 @@ namespace slg {
 class SimplifyShape2 {
 public:
 	// Vertex-level (shape-level) application: each submesh of the source
-	// Shape is simplified separately (in parallel), but the points shared
-	// by several submeshes (cardinality >= 2 over the shape's canonical
-	// buffer) are preserved -- a collapse edge touching such a point is
-	// rejected. Points owned by no submesh (cardinality 0) are dropped
+	// Shape is simplified separately (in parallel), but with ONE GLOBAL
+	// error threshold E shared by all the submeshes: each generation takes
+	// a single rank cut over the merged candidate error pool of all the
+	// submeshes, and every submesh drains at that same E, so the
+	// granularity of the result is error-homogeneous over the whole shape.
+	// The target is a global triangle budget (used to calibrate E), not a
+	// per-submesh count. The points shared by several submeshes
+	// (cardinality >= 2 over the shape's canonical buffer) are preserved
+	// -- a collapse edge touching such a point is rejected, so the
+	// per-submesh engines stay independent and a shared E is well
+	// defined. Points owned by no submesh (cardinality 0) are dropped
 	// from the result buffer. Returns the result Shape (one buffer, one
 	// result submesh per source submesh, in order).
 	static luxrays::ShapeUPtr ApplyToShape(
