@@ -328,9 +328,16 @@
 // to calibrate the cut (same 0.55 amplification guess, same
 // recalibration-on-stall), not a per-submesh count. This is well defined
 // because the frozen points (shared by several submeshes, cardinality >=
-// 2 over the canonical buffer) are never collapse endpoints and never
-// move: the per-submesh engines stay geometrically independent, so a
-// shared E changes nothing to their conflict machinery.
+// 2 over the canonical buffer) are never removed and never move: an edge
+// removing a frozen point is rejected, and an edge collapsing INTO a frozen
+// point has its collapse point forced to the frozen point's exact position
+// (choice 0), so the per-submesh engines stay geometrically independent and a
+// shared E changes nothing to their conflict machinery. The submesh islands
+// come from the per-loop uv+normal signatures (compute_submeshes_c), so their
+// seams - e.g. under the ears and the chin of a Blender monkey - are exactly
+// where the frozen points cluster; letting the seam edges weld INTO the
+// frozen points removes the fine grain bands those seams would otherwise
+// leave along themselves.
 
 namespace {
 
@@ -525,7 +532,11 @@ public:
 	}
 
 	// Vertices that must be preserved (indexed like the source mesh's
-	// vertices): any collapse edge with a frozen endpoint is rejected
+	// vertices): a frozen point (shared by several submeshes) is never
+	// removed nor moved. An edge whose removed endpoint is frozen is
+	// rejected; an edge collapsing INTO a frozen point (the frozen point
+	// is the surviving endpoint) is allowed, with the collapse point
+	// forced to the frozen point's own position
 	void SetFrozenVertices(const std::vector<char> &frozen) {
 		if (frozen.size() != GetVertexCount())
 			throw std::runtime_error("Simplify: frozen vertex mask size mismatch");
@@ -745,6 +756,11 @@ public:
 		size_t drainDeleted = 0;
 		size_t initialKept = 0;
 		for (;;) {
+			// A submesh is never drained to zero triangles (the old
+			// count-target mode had the same floor of one triangle per
+			// mesh): the export can not build an empty mesh
+			if (GetLiveTriangleCount() <= 1)
+				break;
 			++invalidationGen;
 			++runIteration;
 			PrecomputeScreenProjections();
@@ -973,10 +989,13 @@ private:
 						continue;
 				}
 
-				// Frozen check: an edge touching a frozen vertex (a
-				// point shared by several submeshes) is never a collapse
-				// candidate, whichever endpoint would move
-				if (!vertexFrozen.empty() && (vertexFrozen[i0] || vertexFrozen[i1]))
+				// Frozen check: an edge whose REMOVED endpoint (i1) is
+				// frozen (a point shared by several submeshes) is never a
+				// collapse candidate - removing the shared point would
+				// tear the seam. An edge whose SURVIVING endpoint (i0) is
+				// frozen is allowed: the collapse point is forced to the
+				// frozen point's own position below, so it never moves
+				if (!vertexFrozen.empty() && vertexFrozen[i1])
 					continue;
 
 				// A corner that can not improve the current minimum
@@ -1008,7 +1027,10 @@ private:
 				// border edges come from the general minimum error
 				// path
 				Point p;
-				if (preserveBorder && (vertexBorder[i0] != vertexBorder[i1]))
+				if (!vertexFrozen.empty() && vertexFrozen[i0] && !vertexFrozen[i1])
+					// Collapse into the frozen point: it never moves
+					p = vertexP[i0];
+				else if (preserveBorder && (vertexBorder[i0] != vertexBorder[i1]))
 					p = vertexBorder[i0] ? vertexP[i0] : vertexP[i1];
 				else {
 					const unsigned int choice = (triangleErrChoice[i] >> (2*j)) & 3;
@@ -2047,9 +2069,12 @@ private:
 		if (vertexBorder[i0] != vertexBorder[i1])
 			return false;
 
-		// Frozen check (hard enforcement: an edge touching a frozen vertex
-		// never collapses)
-		if (!vertexFrozen.empty() && (vertexFrozen[i0] || vertexFrozen[i1]))
+		// Frozen check: an edge whose REMOVED endpoint (i1) is frozen never
+		// collapses (the shared point would be torn from the other
+		// submeshes). An edge whose SURVIVING endpoint (i0) is frozen is
+		// allowed, with the collapse point forced to the frozen point's own
+		// position below, so it never moves
+		if (!vertexFrozen.empty() && vertexFrozen[i1])
 			return false;
 
 		// The collapse point is reconstructed from the choice recorded
@@ -2062,8 +2087,12 @@ private:
 		// attempts of the Lucy run. The border check above guarantees
 		// equal border flags here, so the border branch of the record
 		// is not needed
-		const unsigned int choice =
+		unsigned int choice =
 			(triangleErrChoice[trinagleIndex] >> (2*startVertexIndex)) & 3;
+		// A frozen surviving endpoint never moves: the collapse point is
+		// its own position (choice 0), whatever the recorded choice says
+		if (!vertexFrozen.empty() && vertexFrozen[i0])
+			choice = 0;
 		Point p;
 		if (choice == 2)
 			p = (vertexP[i0] + vertexP[i1]) / 2;
@@ -3017,9 +3046,25 @@ private:
 		const float error2 = errors[1] + 1.f;
 		const float error3 = errors[2] + 1.f;
 
+		// Frozen rule: a frozen point (shared by several submeshes) is
+		// never removed nor moved. If the removed endpoint (v2Index) is
+		// frozen, the edge can not collapse in this direction at all; if
+		// the surviving endpoint (v1Index) is frozen, the collapse point
+		// is forced to its own position (choice 0), so it never moves
+		if (!vertexFrozen.empty() && vertexFrozen[v2Index]) {
+			if (choiceResult)
+				*choiceResult = 0;
+			return std::numeric_limits<float>::infinity();
+		}
+
 		float error;
 		unsigned char choice;
-		if (preserveBorder && vertexBorder[v1Index]) {
+		if (!vertexFrozen.empty() && vertexFrozen[v1Index]) {
+			error = error1;
+			choice = 0;
+			if (pResult)
+				*pResult = p1;
+		} else if (preserveBorder && vertexBorder[v1Index]) {
 			error = error1;
 			choice = 0;
 			if (pResult)

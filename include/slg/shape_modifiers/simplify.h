@@ -39,9 +39,11 @@ public:
 	// The target is a global triangle budget (used to calibrate E), not a
 	// per-submesh count. The points shared by several submeshes
 	// (cardinality >= 2 over the shape's canonical buffer) are preserved
-	// -- a collapse edge touching such a point is rejected, so the
-	// per-submesh engines stay independent and a shared E is well
-	// defined. Points owned by no submesh (cardinality 0) are dropped
+	// -- they are never removed and never move: an edge removing one is
+	// rejected, and an edge collapsing into one has its collapse point
+	// forced to its exact position, so the per-submesh engines stay
+	// independent and a shared E is well defined. Points owned by no
+	// submesh (cardinality 0) are dropped
 	// from the result buffer. Returns the result Shape (one buffer, one
 	// result submesh per source submesh, in order).
 	static luxrays::ShapeUPtr ApplyToShape(
