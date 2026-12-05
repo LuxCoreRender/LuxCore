@@ -23,7 +23,8 @@ registration: the mesh must have a vertex map and every mapped index must be in
 range of the Shape's buffer. `MakeGlobalView()` rebuilds a transient
 global-indexed view of a submesh for shape-level work (the view carries an
 identity vertex map over the canonical buffer, so sibling views can be merged
-index-by-index).
+index-by-index); `MakeCompactView()` rebuilds a submesh compacted on a given
+map (used to rebase a modifier result onto the result Shape's buffer).
 
 ## Shape modifiers
 
@@ -39,7 +40,7 @@ further split into three sub-categories, each with a distinct API
 
 | Sub-category | API | Sources | Result | Examples |
 | --- | --- | --- | --- | --- |
-| **Vertex-level** | static `XShape::ApplyToShape(srcShape, …)`, run **once** on the whole source Shape | one Shape | one Shape | `displacement`, `mergeondistance`, `tessellate`, `subdiv` (uniform *and* adaptive: one `ApplyToShape` entry point, `maxedgescreensize > 0` switches to the camera-driven adaptive loop), `simplify` (per-submesh in parallel, shared points preserved) |
+| **Vertex-level** | static `XShape::ApplyToShape(srcShape, …)`, run **once** on the whole source Shape | one Shape | one Shape | `displacement`, `mergeondistance`, `tessellate`, `subdiv` (uniform *and* adaptive: one `ApplyToShape` entry point, `maxedgescreensize > 0` switches to the camera-driven adaptive loop), `simplify` (per-submesh engines in parallel, but ONE global error threshold E taken from the merged candidate pool of all submeshes; `target` is a global triangle budget) |
 | **Group** | `GroupShape` built once and `Refine`d once | several Shapes (multi-source) | one Shape | `group` |
 | **Mesh-level** | per-submesh `createModifier(&submesh)` + `Refine()`, results grouped | one Shape | one Shape (or one per source submesh) | `pointiness`, `subdiv_old`, `harlequin`, `simplify_old`, `islandaov`, `randomtriangleaov`, `edgedetectoraov`, `bevel`, `cameraprojuv` |
 
@@ -68,3 +69,11 @@ built once per submesh and `Refine`d independently, so discontinuous attributes
 blended across a seam. Vertex-level modifiers are the exception: they operate
 on the shared canonical buffer once (via `ApplyToShape`) and are only
 well-defined where the surface is continuous.
+
+**Simplify and seams:** the points shared by several submeshes (cardinality
+>= 2 over the canonical buffer, i.e. the island seams above) are *frozen*:
+never removed and never moved. An edge removing a frozen point is rejected;
+an edge collapsing INTO one is allowed, with the collapse point forced to the
+frozen point's exact position, so seams stay welded. For the same reason,
+`preserveborder` protects the *real* shape borders only (edges used once across
+all the submeshes of the shape — a hole), not the per-submesh island borders.
