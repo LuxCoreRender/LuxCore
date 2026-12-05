@@ -11,6 +11,18 @@ A **submesh** is one `ExtTriangleMesh` of the group. Submeshes of a shape
 share the canonical point buffer, so shared edges stay welded (watertight)
 across material slots / islands.
 
+**Why decouple Shape and mesh at all?** To handle **discontinuities in mesh
+varying data** (normals, UVs, colors, alphas, AOVs). Positions and topology
+are continuous across a UV seam or a hard edge, but the varying data is not:
+two faces meeting at a split normal need different normals at the same point.
+Keeping one canonical position buffer per Shape (welded points) and letting
+each submesh store its own compacted varying arrays — indexed into the buffer
+through its vertex map — represents those discontinuities exactly, without
+duplicating points. Displacing the canonical buffer (displacement modifier,
+object transform) then moves every submesh consistently, so the surface stays
+watertight; and shape-level modifiers can run once on the shared buffer while
+mesh-level ones run per submesh, preserving the discontinuous attributes.
+
 A mesh **always** stores only the vertices its triangles actually reference —
 it is never allowed to own its points directly: the triangle indices are
 **local** (`0..countVertices-1`) and a **vertex map** (`vertexMap[local] =
