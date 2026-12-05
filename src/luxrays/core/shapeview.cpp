@@ -23,90 +23,117 @@ using namespace luxrays;
 
 namespace luxrays {
 
-// Expand one per-vertex attribute layer from local (countVertices) rows to
-// canonical (P) rows through the local->global vertex map
+// Gather one per-vertex attribute layer from the source rows to the result
+// local rows (newToSrc: result local -> source local)
 template <typename T>
-static void ExpandLayer(
+static void GatherLayer(
 	const ExtMeshProp<T> &srcProp,
 	ExtMeshProp<T> &dstProp,
-	const std::vector<u_int> &map,
-	const size_t P
+	const std::vector<u_int> &newToSrc
 ) {
+	const size_t m = newToSrc.size();
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
 		if (!srcProp.LayerHasValues(l))
 			continue;
 		const auto src = srcProp.GetLayer(l);
-		const size_t n = srcProp.GetLayerSize();
-		assert(n == map.size());
-		auto dst = std::make_shared<T[]>(P);
-		for (size_t i = 0; i < n; ++i)
-			dst[map[i]] = src[i];
-		dstProp.SetLayer(l, std::shared_ptr<T[]>(dst), P);
+		auto dst = std::make_shared<T[]>(m);
+		for (size_t i = 0; i < m; ++i)
+			dst[i] = src[newToSrc[i]];
+		dstProp.SetLayer(l, std::shared_ptr<T[]>(dst), m);
 	}
 }
 
-// Rebuild a submesh into a global-indexed mesh on the Shape (sharing its
-// canonical vertex buffer): local triangles + vertex map, attribute layers
-// expanded to the canonical point count. Transient working view for shape
-// modifiers. Returns nullptr when the mesh owns its points (no vertex map).
-ExtTriangleMeshUPtr MakeGlobalView(
+// Rebuild a submesh on `shape` through an explicit local->global map (map
+// entries index shape's canonical buffer), compacted over the used points
+// (the normal registered-mesh form). Used by MakeCompactView to rebase a
+// modifier result submesh onto a merged result Shape. All per-vertex arrays
+// are gathered directly to local rows through an inverse map: no
+// canonical-sized (P) attribute arrays are ever allocated, so the cost is
+// O(used + P) index arithmetic, not O(P x attribute size).
+static ExtTriangleMeshUPtr BuildCompactView(
 	const ExtTriangleMesh &mesh,
-	const Shape &shape
+	const Shape &shape,
+	const std::vector<u_int> &map,
+	const u_int creaseOffset = 0
 ) {
-	if (!mesh.HasVertexMap())
-		return nullptr;
-
-	const std::vector<u_int> &map = mesh.GetVertexMap();
 	const size_t n = map.size();
 	const size_t P = shape.GetVertices().Count();
 	assert(mesh.GetTotalVertexCount() == n);
 
-	// Triangles remapped to global (canonical) indices
 	const auto srcTris = mesh.GetTriangles();
-	TriangleBuffer tris(mesh.GetTotalTriangleCount());
+
+	// Triangles remapped to canonical indices through the given map
+	TriangleBuffer trisC(mesh.GetTotalTriangleCount());
+	for (size_t i = 0; i < trisC.Count(); ++i)
+		for (u_int c = 0; c < 3; ++c)
+			trisC[i].v[c] = map[srcTris[i].v[c]];
+
+	// Compaction of the map over the used canonical points (same rule as
+	// CompactVertexData): newMap is the result local->canonical map, and
+	// newToSrc maps each result local row back to the source local row
+	std::vector<u_int> canonToSrc(P, NULL_INDEX);  // canonical -> source local
+	for (size_t l = 0; l < n; ++l)
+		canonToSrc[map[l]] = (u_int)l;
+	std::vector<char> used(P, 0);
+	for (const Triangle &t : trisC.GetObjects())
+		for (u_int c = 0; c < 3; ++c)
+			used[t.v[c]] = 1;
+	std::vector<u_int> newMap;      // result local -> canonical
+	std::vector<u_int> newToSrc;    // result local -> source local
+	std::vector<u_int> canonToNew(P, NULL_INDEX);  // canonical -> result local
+	for (size_t g = 0; g < P; ++g)
+		if (used[g]) {
+			canonToNew[g] = (u_int)newMap.size();
+			newMap.push_back((u_int)g);
+			newToSrc.push_back(canonToSrc[g]);
+		}
+	const size_t m = newMap.size();
+
+	// Final triangles: canonical -> result local
+	TriangleBuffer tris(trisC.Count());
 	for (size_t i = 0; i < tris.Count(); ++i)
 		for (u_int c = 0; c < 3; ++c)
-			tris[i].v[c] = map[srcTris[i].v[c]];
+			tris[i].v[c] = canonToNew[trisC[i].v[c]];
 
-	// Normals (rows not owned by this submesh stay zero, so the envelope's
-	// first-non-zero merge across sibling views ignores them)
+	// Normals, gathered from the source rows
 	NormalBuffer normals;
 	if (mesh.HasNormals()) {
 		const auto src = mesh.GetNormals();
-		normals.Allocate(P);
-		for (size_t i = 0; i < P; ++i)
-			normals[i] = Normal(0.f, 0.f, 0.f);
-		for (size_t i = 0; i < n; ++i)
-			normals[map[i]] = src[i];
+		normals.Allocate(m);
+		for (size_t i = 0; i < m; ++i)
+			normals[i] = src[newToSrc[i]];
 	}
 
-	// Per-vertex varying data, expanded to the canonical point count
+	// Per-vertex varying data, gathered to local rows
 	ExtMeshProp<UV> uvs;
 	ExtMeshProp<Spectrum> cols;
 	ExtMeshProp<float> alphas;
-	ExpandLayer<UV>(mesh.GetAllUVs(), uvs, map, P);
-	ExpandLayer<Spectrum>(mesh.GetAllColors(), cols, map, P);
-	ExpandLayer<float>(mesh.GetAllAlphas(), alphas, map, P);
+	GatherLayer<UV>(mesh.GetAllUVs(), uvs, newToSrc);
+	GatherLayer<Spectrum>(mesh.GetAllColors(), cols, newToSrc);
+	GatherLayer<float>(mesh.GetAllAlphas(), alphas, newToSrc);
 
-	auto view = std::make_unique<ExtTriangleMesh>(
-		shape,  // the view shares the Shape's canonical vertex buffer
+	// Local-data ctor: local triangles + local arrays + explicit map, only
+	// the mapped positions are materialized (m rows)
+	std::unique_ptr<ExtTriangleMesh> view = std::make_unique<ExtTriangleMesh>(
+		shape,  // the mesh shares the Shape's canonical vertex buffer
 		std::move(tris),
 		std::move(normals),
 		uvs, cols, alphas,
 		0.f,    // bRadius
-		false   // compactVertices: the view is already global-indexed
+		ExtTriangleMesh::LocalDataTag(),
+		std::move(newMap)
 	);
 	view->SetName(mesh.GetName());
 	view->SetShapeName(mesh.GetShapeName());
 
-	// Vertex AOVs
+	// Vertex AOVs, gathered to local rows
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
 		if (mesh.HasVertexAOV(l)) {
 			const auto src = mesh.GetVertexAOVs(l);
-			auto dst = std::make_shared<float[]>(P);
-			for (size_t i = 0; i < n; ++i)
-				dst[map[i]] = src[i];
-			view->SetVertexAOV(l, std::shared_ptr<float[]>(dst), P);
+			auto dst = std::make_shared<float[]>(m);
+			for (size_t i = 0; i < m; ++i)
+				dst[i] = src[newToSrc[i]];
+			view->SetVertexAOV(l, std::shared_ptr<float[]>(dst), m);
 		}
 	}
 	// Triangle AOVs are per-triangle: same indexing, copy as-is
@@ -114,6 +141,62 @@ ExtTriangleMeshUPtr MakeGlobalView(
 		if (mesh.HasTriAOV(l))
 			view->SetTriAOV(l, mesh.GetTriAOVs(l), mesh.GetTotalTriangleCount());
 
+	// Creases are stored in canonical (global) indices already
+	if (mesh.HasCreases()) {
+		std::vector<u_int> pairs(mesh.GetCreasePairs());
+		for (auto &p : pairs)
+			p += creaseOffset;
+		view->SetCreases(std::move(pairs), std::vector<float>(mesh.GetCreaseWeights()));
+	}
+
+	view->SetLocal2World(mesh.GetLocal2World(0.f));
+
+	return view;
+}
+
+// Rebuild a submesh on the Shape (sharing its canonical vertex buffer) as a
+// light working view for shape modifiers. The submesh's own local->canonical
+// vertex map already indexes `shape`'s buffer (the registration invariant),
+// so the local triangles and per-vertex attribute layers are kept as-is (a
+// Buffer/ExtMeshProp copy shares the storage) and only the mapped positions
+// are materialized (one row per local vertex). A view therefore costs O(its
+// own vertex count), not O(the Shape's canonical point count). The view's
+// vertex indices stay LOCAL: callers translate through GetVertexMap()
+// wherever they need canonical indices.
+ExtTriangleMeshUPtr MakeGlobalView(
+	const ExtTriangleMesh &mesh,
+	const Shape &shape
+) {
+	// Real copy of the triangles (a Buffer copy would share the storage, and
+	// modifiers may rewrite the topology of a view in place)
+	TriangleBuffer tris;
+	tris.Allocate(mesh.GetTotalTriangleCount());
+	tris.Set(mesh.GetTriangles());
+
+	// Attribute layers are shared (modifiers never rewrite them in place on a
+	// view); the mapped positions are private to the view
+	NormalBuffer normals = mesh.GetNormals();  // copy shares the storage
+
+	auto view = std::make_unique<ExtTriangleMesh>(
+		shape,  // the view shares the Shape's canonical vertex buffer
+		std::move(tris),
+		std::move(normals),
+		mesh.GetAllUVs(),
+		mesh.GetAllColors(),
+		mesh.GetAllAlphas(),
+		mesh.GetBevelRadius(),
+		ExtTriangleMesh::LocalDataTag(),
+		std::vector<u_int>(mesh.GetVertexMap())
+	);
+	view->SetName(mesh.GetName());
+	view->SetShapeName(mesh.GetShapeName());
+
+	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
+		if (mesh.HasVertexAOV(l))
+			view->SetVertexAOV(l, mesh.GetVertexAOVs(l), mesh.GetTotalVertexCount());
+		if (mesh.HasTriAOV(l))
+			view->SetTriAOV(l, mesh.GetTriAOVs(l), mesh.GetTotalTriangleCount());
+	}
 	// Creases are stored in canonical (global) indices already
 	if (mesh.HasCreases())
 		view->SetCreases(std::vector<u_int>(mesh.GetCreasePairs()),
@@ -124,4 +207,19 @@ ExtTriangleMeshUPtr MakeGlobalView(
 	return view;
 }
 
+// Rebuild a submesh on `shape` through an explicit local->global map (map
+// entries index shape's canonical buffer, e.g. the submesh's own map composed
+// with a buffer offset when rebasing a modifier result onto a merged Shape),
+// compacted by the constructor: the normal registered-mesh form.
+ExtTriangleMeshUPtr MakeCompactView(
+	const ExtTriangleMesh &mesh,
+	const Shape &shape,
+	const std::vector<u_int> &map,
+	const u_int creaseOffset
+) {
+	return BuildCompactView(mesh, shape, map, creaseOffset);
+}
+
 }  // namespace luxrays
+
+// vim: autoindent noexpandtab tabstop=4 shiftwidth=4

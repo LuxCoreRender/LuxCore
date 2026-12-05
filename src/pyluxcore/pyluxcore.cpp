@@ -1267,7 +1267,7 @@ static std::optional<luxrays::ExtMeshProp<T>> translateProp(
 	return out;
 }
 
-
+[[ deprecated ]]
 static void Scene_DefineMesh1(
 	const SceneImplPtr & scene,
 	const std::string &meshName,
@@ -1373,9 +1373,12 @@ static void Scene_DefineMesh1(
   }
 
   mesh->SetName(meshName);
-  scene->DefineMesh(std::move(mesh), std::move(shape));
+  mesh->SetShapeName(meshName);
+  scene->DefineShape(std::move(shape));
+  scene->DefineMesh(std::move(mesh));
 }
 
+[[ deprecated ]]
 static void Scene_DefineMesh2(
 	const SceneImplPtr & scene,
 	const std::string &meshName,
@@ -1386,6 +1389,7 @@ static void Scene_DefineMesh2(
   Scene_DefineMesh1(scene, meshName, p, vi, n, uv, cols, alphas, py::none());
 }
 
+[[ deprecated ]]
 static void Scene_DefineMeshExt1(
 	const SceneImplPtr & scene,
 	const std::string &meshName,
@@ -1484,9 +1488,12 @@ static void Scene_DefineMeshExt1(
 	}
 
   mesh->SetName(meshName);
-  scene->DefineMesh(std::move(mesh), std::move(shape));
+  mesh->SetShapeName(meshName);
+  scene->DefineShape(std::move(shape));
+  scene->DefineMesh(std::move(mesh));
 }
 
+[[ deprecated ]]
 static void Scene_DefineMeshExt2(
 	const SceneImplPtr & scene,
 	const std::string &meshName,
@@ -1862,7 +1869,8 @@ static ParsedExtMesh parseExtMeshArgs(
 // lock is needed (the batch keeps the source alive until insertion). Only
 // sources outside the batch fall back to the locked scene-cache lookup.
 static luxrays::ShapeUPtr buildExtMesh(
-	const SceneImplPtr &scene, ParsedExtMesh &a,
+	const SceneImplPtr &scene,
+	ParsedExtMesh &a,
 	const std::unordered_map<std::string, luxrays::ExtTriangleMesh *> *batchLocal = nullptr,
 	const luxrays::VertexBuffer *canonical = nullptr
 ) {
@@ -1896,24 +1904,37 @@ static luxrays::ShapeUPtr buildExtMesh(
 			pointsAlreadyTransformed = true;
 		}
 	} else if (a.pointsIsName) {
+		// We were given a mesh name (string) rather than an array of points
 		if (batchLocal) {
 			auto it = batchLocal->find(a.srcMeshName);
 			if (it != batchLocal->end())
 				srcTriMesh = it->second;
 		}
-		if (!srcTriMesh) {
-			// The source-mesh lookup reads the shared mesh cache: lock it (the
-			// source mesh itself is not modified here; it stays alive because the
-			// cache holds it and meshes are not deleted during the export)
+		{
+			// The source-mesh / shape lookups read the shared caches: lock
+			// them (the source mesh itself is not modified here; it stays
+			// alive because the cache holds it and meshes are not deleted
+			// during the export)
 			std::lock_guard<std::recursive_mutex> meshLock(scene->GetSlgScene().MeshDefMutex());
-			auto &srcMesh = scene->GetSlgScene().GetExtMeshes().GetExtMesh(a.srcMeshName);
-			srcTriMesh = dynamic_cast<luxrays::ExtTriangleMesh *>(&srcMesh);
-			if (!srcTriMesh)
-				throw std::runtime_error("Scene.DefineMeshExt: mesh '" + a.srcMeshName +
-					"' used as points source is not a triangle mesh");
+			if (!srcTriMesh) {
+				auto &srcMesh = scene->GetSlgScene().GetExtMeshes().GetExtMesh(a.srcMeshName);
+				srcTriMesh = dynamic_cast<luxrays::ExtTriangleMesh *>(&srcMesh);
+				if (!srcTriMesh)
+					throw std::runtime_error("Scene.DefineMeshExt: mesh '" + a.srcMeshName +
+						"' used as points source is not a triangle mesh");
+			}
+			// Share the canonical buffer of the source mesh's shape, not the
+			// source mesh's own buffer (which may be a compacted local subset
+			// for a vertex_indices submesh)
+			const std::string srcShapeName =
+				srcTriMesh->GetShapeName().empty() ? a.srcMeshName : srcTriMesh->GetShapeName();
+			auto &shapes = scene->GetSlgScene().GetShapes();
+			if (shapes.IsShapeDefined(srcShapeName))
+				sharedPoints = &shapes.GetShape(srcShapeName).GetVertices();
+			else
+				sharedPoints = &srcTriMesh->GetVertexBuffer();
 		}
-		sharedPoints = &srcTriMesh->GetVertexBuffer();
-srcTrans = 		srcTriMesh->GetLocal2World(0.f);
+		srcTrans = 	srcTriMesh->GetLocal2World(0.f);
 	}
 
 	if (sharedPoints == &points && !gathered)
@@ -1974,7 +1995,9 @@ srcTrans = 		srcTriMesh->GetLocal2World(0.f);
 	// Create the mesh on a Shape owning the (shared or owned) vertex buffer:
 	// a Buffer copy shares the storage, so the shape buffer is shared, not
 	// copied, when the points come from another mesh
-	auto shape = std::make_unique<luxrays::Shape>(a.meshName, *sharedPoints);
+	auto shapeName = a.shapeName ? *a.shapeName : a.meshName;
+
+	auto shape = std::make_unique<luxrays::Shape>(shapeName, *sharedPoints);
 	auto newMesh = std::make_unique<luxrays::ExtTriangleMesh>(
 		*shape,
 		std::move(triangles),
@@ -1986,16 +2009,26 @@ srcTrans = 		srcTriMesh->GetLocal2World(0.f);
 	// Register as a submesh (ref) so a shape transform propagates to it
 	shape->AddSubmesh(*newMesh);
 	newMesh->SetName(a.meshName);
-	if (a.shapeName)
-		newMesh->SetShapeName(*a.shapeName);
+	newMesh->SetShapeName(shapeName);
+
 	if (!a.upairs.empty())
 		newMesh->SetCreases(std::move(a.upairs), std::move(a.weights));
 	if (a.hasVertexIndices && canonical) {
-		// store the local->global map so shape modifiers can rebuild the
-		// global-indexed view over the shape's canonical buffer
+		// Store the local->global map so shape modifiers can rebuild the
+		// global-indexed view over the shape's canonical buffer. The
+		// constructor already compacted the gathered points through the
+		// used-vertex map (m0), so compose the exported vertex_indices with
+		// it: the stored map must stay in sync with the compacted local data
+		// (map.size() == count of local rows)
 		const u_int n = (u_int)a.vertexIndices.size();
 		const uint32_t *vi = a.vertexIndices.data();
-		std::vector<u_int> vmap(vi, vi + n);
+		const std::vector<u_int> &m0 = newMesh->GetVertexMap();
+		std::vector<u_int> vmap(m0.size());
+		for (size_t l = 0; l < m0.size(); ++l) {
+			if (m0[l] >= n)
+				throw std::runtime_error("Scene.DefineMeshExt: vertex_indices inconsistent with the mesh triangles in mesh '" + a.meshName + "'");
+			vmap[l] = vi[m0[l]];
+		}
 		newMesh->SetVertexMap(std::move(vmap));
 		if (a.luxtrans.has_value())
 			newMesh->SetLocal2World(a.luxtrans.value());
@@ -2031,10 +2064,10 @@ static luxrays::VertexBuffer buildCanonicalPoints(const ParsedExtMesh &a) {
 }
 
 static void Scene_DefineMeshExt3(
-	  const SceneImplPtr & scene,
-	  const std::string &meshName,
+	const SceneImplPtr & scene,
+	const std::string &meshName,
     const py::object &p,  // points ndarray, or the name of an existing mesh to share the points from
-	  const py::array_t<triangle_underlying_type, py::array::c_style > tri,
+	const py::array_t<triangle_underlying_type, py::array::c_style > tri,
     const std::optional<py_float_array> n,
     const std::optional<std::vector<py_float_array>> uv_layers,
     const std::optional<std::vector<py_float_array>> color_layers,
@@ -2056,35 +2089,60 @@ static void Scene_DefineMeshExt3(
 	// from multiple threads as long as no mesh is redefined/deleted while
 	// the export runs.
 	ParsedExtMesh a = parseExtMeshArgs(
-		meshName, p, tri, n ? py::reinterpret_borrow<py::object>(*n) : py::none(), uv_layers, color_layers, alpha_layers,
+		meshName, p, tri,
+		n ? py::reinterpret_borrow<py::object>(*n) : py::none(),
+		uv_layers, color_layers, alpha_layers,
 		transformation ? py::reinterpret_borrow<py::object>(*transformation) : py::none(),
 		crease_pairs ? *crease_pairs : py::none(),
 		crease_weights ? *crease_weights : py::none(),
 		normals_pretransformed, tri_aov_index, tri_aov_value, vertex_indices,
-		shape_name ? shape_name : submesh_name);
+		shape_name ? shape_name : submesh_name
+	);
+	// GIL release section
 	{
-	py::gil_scoped_release release;
-	luxrays::VertexBuffer canonical;
-	const luxrays::VertexBuffer *canonicalPtr = nullptr;
-	if (a.hasVertexIndices && !a.pointsIsName) {
-		canonical = buildCanonicalPoints(a);
-		canonicalPtr = &canonical;
-	} else if (a.hasVertexIndices && a.shapeName) {
-		// Points-by-name submesh whose first sibling was defined earlier:
-		// gather from the shape's canonical buffer (shares its storage)
-		std::lock_guard<std::recursive_mutex> meshLock(scene->GetSlgScene().MeshDefMutex());
-		auto &shapes = scene->GetSlgScene().GetShapes();
-		if (shapes.IsShapeDefined(*a.shapeName)) {
-			canonical = shapes.GetShape(*a.shapeName).GetVertices();
+		py::gil_scoped_release release;
+		luxrays::VertexBuffer canonical;
+		const luxrays::VertexBuffer *canonicalPtr = nullptr;
+
+		if (a.hasVertexIndices && !a.pointsIsName) {
+			canonical = buildCanonicalPoints(a);
 			canonicalPtr = &canonical;
+		} else if (a.hasVertexIndices) {
+			// Points-by-name submesh: gather from the canonical buffer of the
+			// shape the points are shared with -- the named shape if it is
+			// already defined, otherwise the source mesh's shape
+			std::lock_guard<std::recursive_mutex> meshLock(
+				scene->GetSlgScene().MeshDefMutex()
+			);
+			auto &shapes = scene->GetSlgScene().GetShapes();
+			if (a.shapeName && shapes.IsShapeDefined(*a.shapeName)) {
+				canonical = shapes.GetShape(*a.shapeName).GetVertices();
+				canonicalPtr = &canonical;
+			} else {
+				auto &srcMesh = scene->GetSlgScene().GetExtMeshes().GetExtMesh(a.srcMeshName);
+				auto *srcTriMesh = dynamic_cast<luxrays::ExtTriangleMesh *>(&srcMesh);
+				if (!srcTriMesh)
+					throw std::runtime_error("Scene.DefineMeshExt: mesh '" + a.srcMeshName +
+						"' used as points source is not a triangle mesh");
+				const std::string srcShapeName =
+					srcTriMesh->GetShapeName().empty() ? a.srcMeshName : srcTriMesh->GetShapeName();
+				if (shapes.IsShapeDefined(srcShapeName)) {
+					canonical = shapes.GetShape(srcShapeName).GetVertices();
+					canonicalPtr = &canonical;
+				}
+			}
 		}
-	}
-	auto newShape = buildExtMesh(scene, a, nullptr, canonicalPtr);
-	// Insert mesh into the scene (with the Shape it is built on)
-	auto meshes = newShape->ReleaseOwnedMeshes();
-	scene->DefineMesh(std::move(meshes[0]), std::move(newShape));
-	if (canonicalPtr && a.shapeName)
-		scene->GetSlgScene().SetShapeVertexBuffer(*a.shapeName, canonical);
+		// Build the mesh but do not insert it into the scene
+		auto newShape = buildExtMesh(scene, a, nullptr, canonicalPtr);
+		// Insert the Shape first, install the canonical buffer on it, and
+		// only then register the mesh (RegisterMeshShape checks every
+		// vertex-map index against the shape's buffer)
+		auto meshes = newShape->ReleaseOwnedMeshes();
+		scene->DefineShape(std::move(newShape));
+		if (canonicalPtr)
+			scene->GetSlgScene().SetShapeVertexBuffer(
+				a.shapeName ? *a.shapeName : meshName, canonical);
+		scene->DefineMesh(std::move(meshes[0]));
 	}
 }
 
@@ -2144,24 +2202,45 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payl
 		}
 	}
 	if (canonicalPtr == nullptr) {
-		// All vertex_indices payloads are points-by-name: the shape's
-		// canonical buffer was set when its first submesh was defined
+		// All vertex_indices payloads are points-by-name (e.g. instances
+		// sharing the points of an already-defined mesh): the canonical
+		// buffer is the named shape's if it is already defined, otherwise
+		// the source mesh's shape buffer
 		for (auto &a : parsed) {
-			if (a.hasVertexIndices && a.shapeName) {
-				std::lock_guard<std::recursive_mutex> meshLock(scene->GetSlgScene().MeshDefMutex());
-				auto &shapes = scene->GetSlgScene().GetShapes();
-				if (shapes.IsShapeDefined(*a.shapeName)) {
-					canonical = shapes.GetShape(*a.shapeName).GetVertices();
-					canonicalPtr = &canonical;
-					canonicalShapeName = *a.shapeName;
+			if (!a.hasVertexIndices)
+				continue;
+			std::lock_guard<std::recursive_mutex> meshLock(scene->GetSlgScene().MeshDefMutex());
+			auto &shapes = scene->GetSlgScene().GetShapes();
+			bool resolved = false;
+			if (a.shapeName && shapes.IsShapeDefined(*a.shapeName)) {
+				canonical = shapes.GetShape(*a.shapeName).GetVertices();
+				canonicalShapeName = *a.shapeName;
+				resolved = true;
+			} else {
+				auto &srcMesh = scene->GetSlgScene().GetExtMeshes().GetExtMesh(a.srcMeshName);
+				auto *srcTriMesh = dynamic_cast<luxrays::ExtTriangleMesh *>(&srcMesh);
+				if (srcTriMesh) {
+					const std::string srcShapeName =
+						srcTriMesh->GetShapeName().empty() ? a.srcMeshName : srcTriMesh->GetShapeName();
+					if (shapes.IsShapeDefined(srcShapeName)) {
+						canonical = shapes.GetShape(srcShapeName).GetVertices();
+						// Install the canonical buffer on this batch's shape,
+						// not on the source's
+						canonicalShapeName = a.shapeName ? *a.shapeName : a.meshName;
+						resolved = true;
+					}
 				}
-				break;
 			}
+			if (resolved)
+				canonicalPtr = &canonical;
+			break;
 		}
 	}
 	for (auto &a : parsed) {
 		auto newShape = buildExtMesh(scene, a, &builtByName, canonicalPtr);
-		builtByName.emplace(a.meshName, &newShape->GetSubmeshes()[0].get());
+		auto shapeName = a.shapeName ? *a.shapeName : a.meshName;
+
+		builtByName.emplace(shapeName, &newShape->GetSubmeshes()[0].get());
 		built.push_back(std::move(newShape));
 	}
 	// One lock for the insertions only: per mesh it is just a cache map
@@ -2172,12 +2251,20 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payl
 	// re-locking is a no-op on this thread.
 	{
 		std::lock_guard<std::recursive_mutex> batchLock(scene->GetSlgScene().MeshDefMutex());
+		// Define all the shapes first, install the canonical buffer on the
+		// group shape, and only then register the meshes: RegisterMeshShape
+		// checks every vertex-map index against the shape's buffer
+		std::vector<luxrays::ExtTriangleMeshUPtr> meshes;
+		meshes.reserve(built.size());
 		for (auto &s : built) {
-			auto meshes = s->ReleaseOwnedMeshes();
-			scene->DefineMesh(std::move(meshes[0]), std::move(s));
+			auto m = s->ReleaseOwnedMeshes();
+			meshes.push_back(std::move(m[0]));
+			scene->DefineShape(std::move(s));
 		}
 		if (canonicalPtr && !canonicalShapeName.empty())
 			scene->GetSlgScene().SetShapeVertexBuffer(canonicalShapeName, canonical);
+		for (auto &m : meshes)
+			scene->DefineMesh(std::move(m));
 	}
 	}
 }

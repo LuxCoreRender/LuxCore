@@ -440,9 +440,9 @@ public:
 
 	// Note: this method is not part of LuxCore API and it is used only internally
 	void DefineMesh(luxrays::ExtTriangleMeshUPtr&& mesh);
-	// Define a mesh together with the Shape it is built on (adopted into the
-	// scene shape definitions)
-	void DefineMesh(luxrays::ExtTriangleMeshUPtr&& mesh, luxrays::ShapeUPtr&& shape);
+	// Define a Shape handle the meshes reference (not part of LuxCore API,
+	// used only internally)
+	void DefineShape(luxrays::ShapeUPtr&& shape);
 
 	static luxrays::VertexBuffer AllocVerticesBuffer(const unsigned int meshVertCount);
 	static luxrays::TriangleBuffer AllocTrianglesBuffer(const unsigned int meshTriCount);

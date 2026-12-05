@@ -46,7 +46,7 @@ namespace luxrays {
 //
 // NOTE: Shape used to live in the slg layer (slg/scene/shape.h) and
 // owned a runtime subdivided-envelope cache. That cache has been moved to a
-// static cache owned by the slg SubdivShape (see slg/shapes/subdiv.h); it is
+// static cache owned by the slg SubdivShape (see slg/shape_modifiers/subdiv.h); it is
 // no longer a member of Shape, so Shape here depends only on luxrays types.
 class Shape : public NamedObject {
 public:
@@ -91,7 +91,7 @@ public:
 	// Adopt a whole sub-shape: its owned meshes become submeshes of this
 	// shape, and the sub-shape itself is kept alive (its meshes reference
 	// it through Mesh::GetShape())
-	void AddSubmesh(luxrays::ShapeUPtr &&sub) {
+	void AddSubshape(luxrays::ShapeUPtr &&sub) {
 		for (auto &mesh : sub->ReleaseOwnedMeshes())
 			AddSubmesh(std::move(mesh));
 		ownedSubShapes.push_back(std::move(sub));
@@ -118,7 +118,7 @@ private:
 	luxrays::VertexBuffer vertices;
 	std::vector<std::reference_wrapper<luxrays::ExtTriangleMesh>> submeshes;
 	std::vector<luxrays::ExtTriangleMeshUPtr> ownedMeshes;
-	// Sub-shapes adopted through AddSubmesh(ShapeUPtr&&), kept alive because
+	// Sub-shapes adopted through AddSubshape(ShapeUPtr&&), kept alive because
 	// their meshes hold a const reference to them
 	std::vector<luxrays::ShapeUPtr> ownedSubShapes;
 
@@ -137,14 +137,32 @@ private:
 	}
 };
 
-// Rebuild a submesh into a global-indexed mesh on the Shape (sharing its
-// canonical vertex buffer): local triangles + vertex map, attribute arrays sized
-// countVertices, attribute layers expanded to the canonical point count.
-// Transient working view for shape modifiers. Returns nullptr when the mesh owns
-// its points (no vertex map).
+// Create a shape from an inlined definition
+luxrays::ShapeUPtr CreateInlinedShape(
+    const std::string &shapeName, const std::string &propName, const Properties &props
+);
+
+
+// Rebuild a submesh on the Shape (sharing its canonical vertex buffer) as a
+// light transient working view for shape modifiers: keeps the submesh's local
+// triangles/attributes (shared storage) and its local->canonical vertex map,
+// materializing only the mapped positions (O(own vertex count)). The view's
+// vertex indices stay local; translate through GetVertexMap() for canonical
+// indices.
 luxrays::ExtTriangleMeshUPtr MakeGlobalView(
-	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape);
+	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape
+);
+
+// Rebuild a submesh on `shape` through an explicit local->global map (map
+// entries index shape's canonical buffer), compacted by the constructor.
+// Used to rebase a modifier result submesh onto a merged result Shape.
+luxrays::ExtTriangleMeshUPtr MakeCompactView(
+	const luxrays::ExtTriangleMesh &mesh, const luxrays::Shape &shape,
+	const std::vector<u_int> &map, const u_int creaseOffset = 0
+);
 
 }
 
 #endif	/* _LUXRAYS_CORE_SHAPE_H */
+
+// vim: autoindent noexpandtab tabstop=4 shiftwidth=4

@@ -980,7 +980,15 @@ void SceneImpl::DefineMesh(const std::string &meshName,
 	NormalBuffer nbuf = n ? NormalBuffer(toSpan.template operator()<Normal>(n)) : NormalBuffer(); 
 
 
+	// The Shape owning the canonical vertex buffer must be defined before
+	// the mesh referencing it
+	if (GetSlgScene().IsShapeDefined(meshName))
+		GetSlgScene().SetShapeVertexBuffer(meshName, vbuf);
+	else
+		GetSlgScene().DefineShape(std::make_unique<luxrays::Shape>(meshName, vbuf));
+
 	GetSlgScene().DefineMesh(
+		meshName,
 		meshName,
 		std::move(vbuf),
 		std::move(tbuf),
@@ -1051,10 +1059,19 @@ void SceneImpl::DefineMeshExt(const std::string &meshName,
 	TriangleBuffer tbuf(toSpan.template operator()<Triangle>(vi, plyNbTris));
 	NormalBuffer nbuf = n ? NormalBuffer(toSpan.template operator()<Normal>(n)) : NormalBuffer();
 
+	// The Shape owning the canonical vertex buffer must be defined before
+	// the mesh referencing it; the shape (submesh group) name defaults to
+	// the mesh name
+	const std::string shapeName = submeshName ? *submeshName : meshName;
+	if (GetSlgScene().IsShapeDefined(shapeName))
+		GetSlgScene().SetShapeVertexBuffer(shapeName, vbuf);
+	else
+		GetSlgScene().DefineShape(std::make_unique<luxrays::Shape>(shapeName, vbuf));
+
 	GetSlgScene().DefineMeshExt(
-			meshName, std::move(vbuf),
+			meshName, shapeName, std::move(vbuf),
 			std::move(tbuf), std::move(nbuf),
-			slgUVs, slgCols, slgAlphas, submeshName);
+			slgUVs, slgCols, slgAlphas);
 
 	API_END();
 }
@@ -1495,18 +1512,19 @@ void SceneImpl::DefineImageMapFloat(const std::string &imgMapName,
 }
 
 // Note: this method is not part of LuxCore API and it is used only internally
-void SceneImpl::DefineMesh(std::unique_ptr<ExtTriangleMesh>&& mesh, std::unique_ptr<Shape>&& shape) {
-	API_BEGIN("{}", (void *)mesh.get());
+void SceneImpl::DefineShape(luxrays::ShapeUPtr&& shape) {
+	API_BEGIN("{}", (void *)shape.get());
 
-	// Thread-safe mesh definition: the lock is recursive, so it can be held
-	// across the properties cache invalidation and the slg::Scene call (which
-	// locks again internally).
+	// Thread-safe (see SceneImpl::DefineMesh(unique_ptr)): the lock is
+	// recursive, so it can be held across the properties cache invalidation
+	// and the slg::Scene call. pyluxcore releases the GIL around this, so
+	// worker threads may call it concurrently.
 	std::lock_guard<std::recursive_mutex> meshLock(GetSlgScene().MeshDefMutex());
 
 	// Invalidate the scene properties cache
 	scenePropertiesCache->Clear();
 
-	GetSlgScene().DefineMesh(luxrays::ExtMeshUPtr(std::move(mesh)), std::move(shape));
+	GetSlgScene().DefineShape(std::move(shape));
 
 	API_END();
 }

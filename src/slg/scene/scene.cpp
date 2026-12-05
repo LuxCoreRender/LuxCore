@@ -50,7 +50,7 @@
 #include "slg/textures/constfloat3.h"
 #include "slg/textures/imagemaptex.h"
 #include "slg/usings.h"
-#include "slg/shapes/subdiv.h"
+#include "slg/shape_modifiers/subdiv.h"
 #include "slg/utils/pathinfo.h"
 #include "slg/cameras/camera.h"
 
@@ -203,37 +203,23 @@ bool Scene::IsImageMapDefined(const string &imgMapName) const {
 
 
 // DefineMesh methods
-
-
-Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh, ShapeUPtr&& shape) {
-	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
-
-	// The passed Shape is the mesh's OWN shape: it owns the vertex buffer the
-	// mesh indexes into, and the mesh references it through Mesh::GetShape(),
-	// so it must outlive the mesh. Register it under the mesh name. Note the
-	// submesh-group Shape (mesh.GetShapeName(), handled by RegisterMeshShape
-	// below) is a different object: its buffer may be replaced later (e.g.
-	// SetShapeVertexBuffer with the canonical buffer), which must not affect
-	// the mesh's own shape.
-	const string ownName = mesh->GetName();
-	shape->SetName(ownName);
-	if (!shapeDefs.IsShapeDefined(ownName))
-		shapeDefs.DefineShape(std::move(shape));
-	else
-		// Keep the mesh's shape alive by adopting it into the existing one
-		shapeDefs.GetShape(ownName).AddSubmesh(std::move(shape));
-
-	return DefineMesh(std::move(mesh));
-}
+//
+// DefineMesh should not define any Shape. Caller is responsible for defining
+// the Shape before defining a mesh that references this shape.
+// Shape reference is by name (std::string)
 
 Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 
-	const string &shapeName = mesh->GetName();
+	const string &meshName = mesh->GetName();
 
-	if (extMeshCache.IsExtMeshDefined(shapeName)) {
+	if (extMeshCache.IsExtMeshDefined(meshName)) {
 		// A replacement for an existing mesh
-		auto& oldMesh = extMeshCache.GetExtMesh(shapeName);
+		auto& oldMesh = extMeshCache.GetExtMesh(meshName);
+
+		// The old mesh leaves its Shape handle's submesh list (it is about
+		// to be destroyed by the caller once swapped out of the cache)
+		UnregisterMeshShape(oldMesh);
 
 		// Replace old mesh direct references with new one and get the list
 		// of scene objects referencing the old mesh
@@ -261,7 +247,8 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 	// This is the only place where it is safe to call extMeshCache.DefineExtMesh()
 	auto [newMeshRef, oldMeshPtr] = extMeshCache.DefineExtMesh(std::move(mesh));
 
-	// Register the triangle mesh into its Shape handle (created on demand)
+	// Register the triangle mesh into its Shape handle (must already be
+	// defined through DefineShape)
 	if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&newMeshRef))
 		RegisterMeshShape(*triMesh);
 
@@ -280,23 +267,35 @@ Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 	);
 }
 
+void Scene::UnregisterMeshShape(ExtMesh &mesh) {
+	auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&mesh);
+	if (!triMesh)
+		return;
+	const std::string &shapeName = triMesh->GetShapeName();
+	if (shapeName.empty() || !shapeDefs.IsShapeDefined(shapeName))
+		return;
+	shapeDefs.GetShape(shapeName).RemoveSubmesh(*triMesh);
+}
+
 void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	std::string shapeName = mesh.GetShapeName();
-	if (shapeName.empty()) {
-		// Default: one shape per mesh, named after the mesh (backward
-		// compatible with sources referencing a mesh name)
-		shapeName = mesh.GetName();
-		mesh.SetShapeName(shapeName);
-	}
+	assert(not shapeName.empty());
+	assert(shapeDefs.IsShapeDefined(shapeName));
 
-	if (!shapeDefs.IsShapeDefined(shapeName)) {
-		// The Shape owns the canonical vertex buffer; the mesh buffer is
-		// copied, sharing storage (Buffer copy semantics)
-		shapeDefs.DefineShape(
-			std::make_unique<Shape>(shapeName, mesh.GetVertexBuffer()));
-	}
-
+	// A registered mesh never owns its points directly: it always carries a
+	// vertex map into the Shape's canonical buffer, and every mapped index
+	// must be in range of that buffer
 	Shape &shape = shapeDefs.GetShape(shapeName);
+	if (!mesh.HasVertexMap() && mesh.GetTotalTriangleCount() > 0)
+		throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+			+ "' has no vertex map (a mesh never owns its points directly)");
+	const std::vector<u_int> &vertexMap = mesh.GetVertexMap();
+	const size_t shapeVertCount = shape.GetVertices().Count();
+	for (const u_int g : vertexMap)
+		if (g >= shapeVertCount)
+			throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+				+ "' vertex map index " + ToString(g) + " out of range of shape '"
+				+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
 	// Avoid double registration when a mesh is redefined
 	for (auto &sm : shape.GetSubmeshes())
 		if (&sm.get() == &mesh)
@@ -304,12 +303,21 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	shape.AddSubmesh(mesh);
 }
 
+void Scene::ListShapes() {
+	const ShapeDefinitions &shapes = GetShapes();
+	SDL_LOG("Listing " << shapes.GetSize() << " shape(s)");
+	for (u_int i = 0; i < shapes.GetSize(); ++i) {
+		const ShapeConstRef shape = shapes.GetShape(i);
+		SDL_LOG("Shape '" << shape.GetName() << "': " << shape.GetSubmeshCount() << " submesh(es)");
+		for (const auto &sm : shape.GetSubmeshes())
+			SDL_LOG("    submesh '" << sm.get().GetName() << "'");
+	}
+}
+
 void Scene::SetShapeVertexBuffer(const std::string &shapeName, const luxrays::VertexBuffer &vertices) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
-	if (shapeDefs.IsShapeDefined(shapeName))
-		shapeDefs.GetShape(shapeName).SetVertices(vertices);
-	else
-		shapeDefs.DefineShape(std::make_unique<Shape>(shapeName, vertices));
+	assert(shapeDefs.IsShapeDefined(shapeName));
+	shapeDefs.GetShape(shapeName).SetVertices(vertices);
 }
 
 void Scene::SetMeshShapeName(const std::string &meshName, const std::string &shapeName) {
@@ -364,6 +372,7 @@ Scene::DefineMesh(ExtMotionTriangleMeshUPtr&& mesh) {
 
 
 Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
+	const string meshName,
 	const string &shapeName,
 	VertexBuffer&& p,
 	TriangleBuffer&& vi,
@@ -372,14 +381,23 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
 	ExtMeshProp<Spectrum>::Layer cols,
 	ExtMeshProp<float>::Layer alphas
 ) {
-	const long plyNbVerts = p.Count();
+	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 
-	auto shape = std::make_unique<Shape>(shapeName, std::move(p));
-	auto mesh = std::make_unique<ExtTriangleMesh>(*shape, std::move(vi), std::move(n),
+	// The Shape must already be defined (see the comment above the
+	// DefineMesh methods); its canonical vertex buffer is the one the mesh
+	// indexes into, so it must match the passed vertex array
+	if (!shapeDefs.IsShapeDefined(shapeName))
+		throw runtime_error("Unknown shape in Scene::DefineMesh(): " + shapeName);
+	Shape &shape = shapeDefs.GetShape(shapeName);
+	if ((long)shape.GetVertices().Count() != (long)p.Count())
+		throw runtime_error("Vertex count mismatch between mesh and shape in Scene::DefineMesh(): " + meshName);
+
+	auto mesh = std::make_unique<ExtTriangleMesh>(shape, std::move(vi), std::move(n),
 			uvs, cols, alphas);
-	mesh->SetName(shapeName);
+	mesh->SetName(meshName);
+	mesh->SetShapeName(shapeName);
 
-	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)), std::move(shape));
+	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)));
 	return std::make_tuple(
 		std::ref(dynamic_cast<ExtTriangleMesh&>(newMeshRef)),
 		dynamic_uptr_cast<ExtTriangleMesh>(std::move(oldMeshPtr))
@@ -387,6 +405,7 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
 }
 
 Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
+	const string meshName,
 	const string &shapeName,
 	VertexBuffer&& p,
 	TriangleBuffer&& vi,
@@ -397,12 +416,18 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
 ) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 
-	auto shape = std::make_unique<Shape>(shapeName, std::move(p));
-	auto mesh = std::make_unique<ExtTriangleMesh>(*shape, std::move(vi), std::move(n),
-			uvs, cols, alphas);
-	mesh->SetName(shapeName);
+	if (!shapeDefs.IsShapeDefined(shapeName))
+		throw runtime_error("Unknown shape in Scene::DefineMesh(): " + shapeName);
+	Shape &shape = shapeDefs.GetShape(shapeName);
+	if ((long)shape.GetVertices().Count() != (long)p.Count())
+		throw runtime_error("Vertex count mismatch between mesh and shape in Scene::DefineMesh(): " + meshName);
 
-	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)), std::move(shape));
+	auto mesh = std::make_unique<ExtTriangleMesh>(shape, std::move(vi), std::move(n),
+			uvs, cols, alphas);
+	mesh->SetName(meshName);
+	mesh->SetShapeName(shapeName);
+
+	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)));
 	return std::make_tuple(
 		std::ref(dynamic_cast<ExtTriangleMesh&>(newMeshRef)),
 		dynamic_uptr_cast<ExtTriangleMesh>(std::move(oldMeshPtr))
@@ -410,29 +435,31 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(
 }
 
 Scene::ReturnType<ExtTriangleMesh> Scene::DefineMeshExt(
+	const string meshName,
 	const string &shapeName,
 	VertexBuffer&& p,
 	TriangleBuffer&& vi,
 	NormalBuffer&& n,
 	std::optional<ExtMeshProp<UV>> uvs,
 	std::optional<ExtMeshProp<Spectrum>> cols,
-	std::optional<ExtMeshProp<float>> alphas,
-	const std::optional<std::string> &submeshName
+	std::optional<ExtMeshProp<float>> alphas
 ) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 
-	auto shape = std::make_unique<Shape>(shapeName, std::move(p));
+	if (!shapeDefs.IsShapeDefined(shapeName))
+		throw runtime_error("Unknown shape in Scene::DefineMeshExt(): " + shapeName);
+	Shape &shape = shapeDefs.GetShape(shapeName);
+	if ((long)shape.GetVertices().Count() != (long)p.Count())
+		throw runtime_error("Vertex count mismatch between mesh and shape in Scene::DefineMeshExt(): " + meshName);
+
 	auto mesh = std::make_unique<ExtTriangleMesh>(
-			*shape, std::move(vi), std::move(n),
+			shape, std::move(vi), std::move(n),
 			uvs, cols, alphas
 	);
-	mesh->SetName(shapeName);
-	// Shape (submesh group) name: if not given, DefineMesh defaults it to
-	// the mesh name
-	if (submeshName)
-		mesh->SetShapeName(*submeshName);
+	mesh->SetName(meshName);
+	mesh->SetShapeName(shapeName);
 
-	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)), std::move(shape));
+	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(mesh)));
 	return std::make_tuple(
 		std::ref(dynamic_cast<ExtTriangleMesh&>(newMeshRef)),
 		dynamic_uptr_cast<ExtTriangleMesh>(std::move(oldMeshPtr))
@@ -511,13 +538,16 @@ Scene::DefineStrands(const string &shapeName, const slg::cyHairFile &strandsFile
 			useCameraPosition);
 
 	auto resultShape = shape.Refine(*this);
+	resultShape->SetName(shapeName);
 	auto meshes = resultShape->ReleaseOwnedMeshes();
 	auto &mesh = *meshes[0];
 	mesh.SetName(shapeName);
+	mesh.SetShapeName(shapeName);
 
 	editActions.AddAction(GEOMETRY_EDIT);
 
-	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(meshes[0])), std::move(resultShape));
+	DefineShape(std::move(resultShape));
+	auto [newMeshRef, oldMeshPtr] = DefineMesh(ExtMeshUPtr(std::move(meshes[0])));
 	return std::make_tuple(
 		std::ref(dynamic_cast<ExtTriangleMesh&>(newMeshRef)),
 		dynamic_uptr_cast<ExtTriangleMesh>(std::move(oldMeshPtr))
@@ -534,6 +564,10 @@ bool Scene::IsMaterialDefined(const string &matName) const {
 
 bool Scene::IsMeshDefined(const string &meshName) const {
 	return extMeshCache.IsExtMeshDefined(meshName);
+}
+
+bool Scene::IsShapeDefined(const string &shapeName) const {
+	return shapeDefs.IsShapeDefined(shapeName);
 }
 
 void Scene::Parse(PropertiesRPtr props) {
@@ -723,6 +757,7 @@ void Scene::RemoveUnusedMeshes() {
 
 		if (referencedMesh.count(&mesh) == 0) {
 			SDL_LOG("Deleting unreferenced mesh: " << extMeshName);
+			UnregisterMeshShape(mesh);
 			moveToTrash(extMeshCache.DeleteExtMesh(extMeshName));
 			deleted = true;
 		}

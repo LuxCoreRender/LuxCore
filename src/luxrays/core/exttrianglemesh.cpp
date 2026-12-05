@@ -136,8 +136,7 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::shared_ptr<Spectrum[]> mCols,
 	std::shared_ptr<float[]> mAlphas,
 	const float bRadius,
-	const std::string &shapeName,
-	bool compactVertices
+	const std::string &shapeName
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -147,12 +146,14 @@ ExtTriangleMesh::ExtTriangleMesh(
 	bevelBVHArrayNodes(nullptr)
 
 {
-	const auto vertCount = GetTotalVertexCount();
+	// The input arrays are still indexed by the Shape's (global) vertex
+	// indices at this point; Init() compacts everything through the map
+	const auto vertCount = shape.GetVertices().Count();
 	auto meshUVs = ExtMeshProp(mUVs, vertCount);
 	auto meshCols = ExtMeshProp(mCols, vertCount);
 	auto meshAlphas = ExtMeshProp(mAlphas, vertCount);
 
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
 }
 
 ExtTriangleMesh::ExtTriangleMesh(
@@ -162,8 +163,7 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::optional<std::span<UV>> mUVs,
 	std::optional<std::span<Spectrum>> mCols,
 	std::optional<std::span<float>> mAlphas,
-	const float bRadius,
-	bool compactVertices
+	const float bRadius
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -187,7 +187,26 @@ ExtTriangleMesh::ExtTriangleMesh(
 	auto meshCols = applySpan(mCols);
 	auto meshAlphas = applySpan(mAlphas);
 
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+}
+
+ExtTriangleMesh::ExtTriangleMesh(
+	const Shape &shape,
+	TriangleBuffer&& meshTris,
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas,
+	const float bRadius
+) :
+	Mesh(shape),
+	TriangleMesh(shape, std::move(meshTris)),
+	ExtMesh(shape, bRadius),
+	bevelCylinders(nullptr),
+	bevelBoundingCylinders(nullptr),
+	bevelBVHArrayNodes(nullptr)
+{
+	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
 }
 
 ExtTriangleMesh::ExtTriangleMesh(
@@ -198,7 +217,8 @@ ExtTriangleMesh::ExtTriangleMesh(
 	std::optional<ExtMeshProp<Spectrum>> meshCols,
 	std::optional<ExtMeshProp<float>> meshAlphas,
 	const float bRadius,
-	bool compactVertices
+	LocalDataTag,
+	std::vector<u_int>&& map
 ) :
 	Mesh(shape),
 	TriangleMesh(shape, std::move(meshTris)),
@@ -207,15 +227,22 @@ ExtTriangleMesh::ExtTriangleMesh(
 	bevelBoundingCylinders(nullptr),
 	bevelBVHArrayNodes(nullptr)
 {
-	Init(std::move(meshNormals), meshUVs, meshCols, meshAlphas, compactVertices);
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+
+	// The triangles and per-vertex arrays are already local: keep the given
+	// local->canonical map as-is and materialize only the mapped positions
+	// (one row per local vertex)
+	vertexMap = std::move(map);
+	RebuildMappedVertices();
+
+	Preprocess();
 }
 
-void ExtTriangleMesh::Init(
+void ExtTriangleMesh::InitProps(
 	NormalBuffer&& meshNormals,
 	std::optional<ExtMeshProp<UV>> meshUVs,
 	std::optional<ExtMeshProp<Spectrum>> meshCols,
-	std::optional<ExtMeshProp<float>> meshAlphas,
-	bool compactVertices
+	std::optional<ExtMeshProp<float>> meshAlphas
 ) {
 	if (meshUVs && (meshUVs->GetMaxLayerNumber() > EXTMESH_MAX_DATA_COUNT)) {
 		throw runtime_error(
@@ -248,9 +275,19 @@ void ExtTriangleMesh::Init(
 		cols = *meshCols;
 	if (meshAlphas)
 		alphas = *meshAlphas;
+}
 
-	if (compactVertices)
-		CompactVertexData();
+void ExtTriangleMesh::Init(
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas
+) {
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+
+	// A mesh always owns a vertex map: the per-vertex data is compacted
+	// through it even when the map turns out to be the identity
+	CompactVertexData();
 
 	Preprocess();
 }
@@ -472,8 +509,10 @@ ShapeUPtr ExtTriangleMesh::CopyExt(
 	if (meshVertices.has_value()) {
 		vs = std::move(meshVertices.value());
 	} else {
-		vs.Allocate(GetTotalVertexCount());
-		vs.Set(GetVertexBuffer());
+		// The mesh's own compacted (local) vertices, NOT the Shape's
+		// canonical buffer: the triangles and per-vertex data of the mesh
+		// are in local index space, so the copy's buffer must be too
+		vs.Set(GetVertices());
 	}
 
 	TriangleBuffer ts;
