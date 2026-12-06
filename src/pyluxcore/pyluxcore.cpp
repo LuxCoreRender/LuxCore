@@ -785,6 +785,36 @@ static luxrays::Property Properties_GetWithDefaultValues(luxrays::PropertiesRPtr
   return props->Get(luxrays::Property(name, values));
 }
 
+// Bulk-set a Properties from a Python dict {name: value}: one pybind call for
+// the whole dict instead of one Property()+Set() round-trip per entry (the
+// per-entry cost, ~20us, dominates when exporting objects with hundreds of
+// thousands of submesh parts). The value dispatch mirrors the Property
+// py::init overloads: bool, int, float, str, list/tuple.
+static luxrays::Properties &Properties_SetAll(luxrays::PropertiesRPtr props, const py::dict &d) {
+	for (auto item : d) {
+		const std::string name = py::cast<std::string>(item.first);
+		const py::handle v = item.second;
+		if (py::isinstance<py::bool_>(v))
+			props->Set(luxrays::Property(name, py::cast<bool>(v)));
+		else if (py::isinstance<py::int_>(v) || PyIndex_Check(v.ptr()))
+			props->Set(luxrays::Property(name, py::cast<long long>(v)));
+		else if (py::isinstance<py::float_>(v) || PyFloat_Check(v.ptr()))
+			props->Set(luxrays::Property(name, py::cast<double>(v)));
+		else if (py::isinstance<py::str>(v))
+			props->Set(luxrays::Property(name, py::cast<std::string>(v)));
+		else if (py::isinstance<py::sequence>(v)) {
+			py::list l;
+			for (auto e : v)
+				l.append(e);
+			auto prop = std::make_unique<luxrays::Property>(name);
+			Property_Add(prop, l);
+			props->Set(std::move(prop));
+		} else
+			throw py::type_error("Properties.SetAll: unsupported value type for key '" + name + "'");
+	}
+	return *props;
+}
+
 
 //------------------------------------------------------------------------------
 // Glue for Film class
@@ -3090,6 +3120,10 @@ PYBIND11_MODULE(pyluxcore, m) {
 
     .def<luxrays::Properties &(luxrays::Properties::*)(const luxrays::Properties &, const std::string &)>
       ("Set", &luxrays::Properties::Set)
+
+    .def("SetAll", &Properties_SetAll,
+      "Bulk-set all entries from a dict {name: value} in one call (much faster "
+      "than one Set(Property(...)) per entry for large dicts)")
 
     .def("SetFromFile", &luxrays::Properties::SetFromFile)
     .def("SetFromString", &luxrays::Properties::SetFromString)
