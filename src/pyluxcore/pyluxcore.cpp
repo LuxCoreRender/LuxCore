@@ -815,6 +815,25 @@ static luxrays::Properties &Properties_SetAll(luxrays::PropertiesRPtr props, con
 	return *props;
 }
 
+// Bulk-set of per-object scene properties ("<prefix><name>.shape" etc.) from
+// parallel vectors: one pybind call + one locked C++ pass for the whole batch,
+// instead of one Property()+Set() round-trip per submesh part (the per-part
+// cost dominates for objects exported as hundreds of thousands of parts).
+// pybind11 converts the Python sequences to the std::vector arguments.
+static luxrays::Properties &Properties_SetObjects(
+		luxrays::PropertiesRPtr props,
+		const std::string &prefix,
+		const std::vector<std::string> &names,
+		const std::vector<std::string> &shapes,
+		const std::vector<std::string> &materials,
+		const bool camerainvisible,
+		const std::vector<long long> &ids,
+		const std::vector<float> &transformation) {
+	py::gil_scoped_release release;
+	return props->SetObjects(prefix, names, shapes, materials,
+			camerainvisible, ids, transformation);
+}
+
 
 //------------------------------------------------------------------------------
 // Glue for Film class
@@ -3195,6 +3214,13 @@ PYBIND11_MODULE(pyluxcore, m) {
       "Bulk-set all entries from a dict {name: value} in one call (much faster "
       "than one Set(Property(...)) per entry for large dicts)")
 
+    .def("SetObjects", &Properties_SetObjects,
+      py::arg("prefix"), py::arg("names"), py::arg("shapes"), py::arg("materials"),
+      py::arg("camerainvisible"), py::arg("ids") = std::vector<long long>(),
+      py::arg("transformation") = std::vector<float>(),
+      "Bulk-set per-object properties (<prefix><name>.shape/.material/"
+      ".camerainvisible[/.id][/.transformation]) in one call")
+
     .def("SetFromFile", &luxrays::Properties::SetFromFile)
     .def("SetFromString", &luxrays::Properties::SetFromString)
 
@@ -3568,6 +3594,9 @@ PYBIND11_MODULE(pyluxcore, m) {
   m.def("GetOpenVDBGridNames", &GetOpenVDBGridNames);
   m.def("GetOpenVDBGridInfo", &GetOpenVDBGridInfo);
 	m.def("BlenderMatrix4x4ToList", &blender::BlenderMatrix4x4ToList);
+	m.def("BlenderMatrices4x4ToFlatList", &blender::BlenderMatrices4x4ToFlatList,
+	  "Bulk transpose of an (N,4,4) float array into a flat (N*16,) float32 "
+	  "array (same per-matrix determinant fix as BlenderMatrix4x4ToList)");
 
 
   // Note: used by pyluxcoredemo.py, do not remove.

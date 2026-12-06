@@ -179,6 +179,64 @@ py::list BlenderMatrix4x4ToList(const py::array_t<float>& blenderMatrix) {
 	return result;
 }
 
+// Row-major determinant of a 4x4 matrix (same formula as determinant_4x4)
+static float determinant_4x4_raw(const float *A) {
+	return A[0] * (
+	        A[5] * (A[10] * A[15] - A[11] * A[14]) -
+	        A[6] * (A[9] * A[15] - A[11] * A[13]) +
+	        A[7] * (A[9] * A[14] - A[10] * A[13])
+	    )
+	    - A[1] * (
+	        A[4] * (A[10] * A[15] - A[11] * A[14]) -
+	        A[6] * (A[8] * A[15] - A[11] * A[12]) +
+	        A[7] * (A[8] * A[14] - A[10] * A[12])
+	    )
+	    + A[2] * (
+	        A[4] * (A[9] * A[15] - A[11] * A[13]) -
+	        A[5] * (A[8] * A[15] - A[11] * A[12]) +
+	        A[7] * (A[8] * A[13] - A[9] * A[12])
+	    )
+	    - A[3] * (
+	        A[4] * (A[9] * A[14] - A[10] * A[13]) -
+	        A[5] * (A[8] * A[14] - A[10] * A[12]) +
+	        A[6] * (A[8] * A[13] - A[9] * A[12])
+	    );
+}
+
+// Bulk version of BlenderMatrix4x4ToList: transposes each (4,4) matrix of an
+// (N,4,4) float array into a flat (N*16,) float32 array, applying the same
+// determinant epsilon fix per matrix. One call for all the dupli instances
+// instead of one pybind call per instance.
+py::array_t<float> BlenderMatrices4x4ToFlatList(
+		const py::array_t<float, py::array::c_style | py::array::forcecast> &blenderMatrices) {
+	if (blenderMatrices.ndim() != 3 || blenderMatrices.shape(1) != 4 || blenderMatrices.shape(2) != 4)
+		throw std::runtime_error("BlenderMatrices4x4ToFlatList: expected an (N, 4, 4) float array");
+
+	const py::ssize_t n = blenderMatrices.shape(0);
+	py::array_t<float> result(n * 16);
+	auto src = blenderMatrices.unchecked<3>();
+	float *const dst = result.mutable_data();
+
+	constexpr float epsilon = 1e-8f;
+	for (py::ssize_t m = 0; m < n; ++m) {
+		const float *A = &src(m, 0, 0);
+		float *out = dst + m * 16;
+		// We have to transpose
+		for (py::ssize_t i = 0; i < 4; ++i)
+			for (py::ssize_t j = 0; j < 4; ++j)
+				out[i * 4 + j] = A[j * 4 + i];
+		// Make invertible if necessary (same fix as BlenderMatrix4x4ToList)
+		if (determinant_4x4_raw(A) == 0.f) {
+			out[0] += epsilon;   // [0][0]
+			out[5] += epsilon;   // [1][1]
+			out[10] += epsilon;  // [2][2]
+			out[15] += epsilon;  // [3][3]
+		}
+	}
+
+	return result;
+}
+
 
 
 // Returns true if the shape could be defined successfully, false otherwise.
