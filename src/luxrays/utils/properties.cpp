@@ -1116,6 +1116,50 @@ Properties &Properties::Set(const Properties &props, const string &prefix) {
 	return std::ref(*this);
 }
 
+Properties &Properties::SetObjects(const std::string &prefix,
+		const std::span<const std::string> objNames,
+		const std::span<const std::string> shapes,
+		const std::span<const std::string> materials,
+		const bool camerainvisible,
+		const std::span<const long long> ids,
+		const std::span<const float> transformation) {
+	if (shapes.size() != objNames.size() || materials.size() != objNames.size())
+		throw std::runtime_error("Properties::SetObjects: names/shapes/materials size mismatch");
+	if (!ids.empty() && ids.size() != objNames.size())
+		throw std::runtime_error("Properties::SetObjects: ids size must be 0 or equal to the names size");
+	const bool singleXform = transformation.size() == 16;
+	if (!transformation.empty() && !singleXform && transformation.size() != 16 * objNames.size())
+		throw std::runtime_error("Properties::SetObjects: transformation size must be 0, 16 or 16 * names size");
+
+	std::lock_guard lk(mtx);
+
+	PropertyValues xformVals(16);
+	for (size_t i = 0; i < objNames.size(); ++i) {
+		const std::string base = prefix + objNames[i];
+
+		auto insert = [&](Property &&prop) {
+			auto ptr = std::make_unique<Property>(std::move(prop));
+			auto name = ptr->GetName();  // Copy
+			auto [it, result] = props.insert_or_assign(name, std::move(ptr));
+			if (result) this->names.push_back(name);  // It's a new name
+		};
+
+		insert(Property(base + ".shape", PropertyValue(shapes[i])));
+		insert(Property(base + ".material", PropertyValue(materials[i])));
+		insert(Property(base + ".camerainvisible", PropertyValue(camerainvisible)));
+		if (!ids.empty())
+			insert(Property(base + ".id", PropertyValue(ids[i])));
+		if (!transformation.empty()) {
+			const float *xform = singleXform ? transformation.data() : transformation.data() + 16 * i;
+			for (int k = 0; k < 16; ++k)
+				xformVals[k] = PropertyValue(xform[k]);
+			insert(Property(base + ".transformation", xformVals));
+		}
+	}
+
+	return std::ref(*this);
+}
+
 
 Properties &Properties::SetFromStream(istream &stream) {
 	string line;

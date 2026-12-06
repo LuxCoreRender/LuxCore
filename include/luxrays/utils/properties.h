@@ -30,6 +30,7 @@
 #include <stdexcept>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <variant>
 
 #include "luxrays/usings.h"
@@ -620,6 +621,35 @@ public:
 	 * \return a reference to the modified properties.
 	 */
 	Properties &Set(const Properties &props, const std::string &prefix);
+	/*!
+	 * \brief Bulk-set of per-object properties in a single locked pass.
+	 *
+	 * Defines, for each name in \a objNames, the properties
+	 * "<prefix><name>.shape", "<prefix><name>.material",
+	 * "<prefix><name>.camerainvisible" and optionally
+	 * "<prefix><name>.id" and "<prefix><name>.transformation".
+	 * One call instead of one Set() per property: the per-call cost
+	 * dominates when exporting objects made of hundreds of thousands
+	 * of submesh parts.
+	 *
+	 * \param prefix is prepended to each object name (e.g. "scene.objects.").
+	 * \param objNames are the object names (parallel to shapes/materials).
+	 * \param shapes are the per-object shape names.
+	 * \param materials are the per-object material names.
+	 * \param camerainvisible is the value set for all the objects.
+	 * \param ids is either empty or one object id per name.
+	 * \param transformation is either empty, a single 16-float matrix applied
+	 *        to all the objects, or 16 floats per name.
+	 *
+	 * \return a reference to the modified properties.
+	 */
+	Properties &SetObjects(const std::string &prefix,
+			std::span<const std::string> objNames,
+			std::span<const std::string> shapes,
+			std::span<const std::string> materials,
+			bool camerainvisible,
+			std::span<const long long> ids = {},
+			std::span<const float> transformation = {});
 	/*!
 	 * \brief Sets the list of Property coming from a stream.
 	 * 

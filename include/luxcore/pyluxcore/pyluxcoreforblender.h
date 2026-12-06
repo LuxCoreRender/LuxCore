@@ -36,6 +36,9 @@ namespace blender {
 
 extern py::list BlenderMatrix4x4ToList(const py::array_t<float>& blenderMatrix);
 
+extern py::array_t<float> BlenderMatrices4x4ToFlatList(
+    const py::array_t<float, py::array::c_style | py::array::forcecast> &blenderMatrices);
+
 extern bool Scene_DefineBlenderStrands(luxcore::detail::SceneImpl *scene,
     const std::string &shapeName,
     const size_t pointsPerStrand,
