@@ -2618,6 +2618,76 @@ static void Scene_DuplicateObjectMulti(const SceneImplPtr & scene,
   PyBuffer_Release(&objectIDsView);
 }
 
+// Batch version of DuplicateObject: duplicate several source objects in one
+// call (one GIL release + one buffer-view pair for all of them), for callers
+// that would otherwise issue one pybind call per object part.
+static void Scene_DuplicateObjectsBatch(const SceneImplPtr & scene,
+    const py::list &srcObjNames,
+    const std::string &dstObjNameSuffix,
+    const unsigned int count,
+    const py::object &transformations,
+    const py::object &objectIDs) {
+  if (!PyObject_CheckBuffer(objectIDs.ptr())){
+    const std::string objType = py::cast<std::string>((objectIDs.attr("__class__")).attr("__name__"));
+    throw std::runtime_error("Unsupported data type in Scene.DuplicateObjects() method: " + objType);
+  }
+  if (!PyObject_CheckBuffer(transformations.ptr())) {
+    const std::string objType = py::cast<std::string>((transformations.attr("__class__")).attr("__name__"));
+    throw std::runtime_error("Unsupported data type in Scene.DuplicateObjects() method: " + objType);
+  }
+
+  Py_buffer transformationsView;
+  if (PyObject_GetBuffer(transformations.ptr(), &transformationsView, PyBUF_SIMPLE)) {
+    const std::string objType = py::cast<std::string>((transformations.attr("__class__")).attr("__name__"));
+    throw std::runtime_error("Unable to get a data view in Scene.DuplicateObjects() method: " + objType);
+  }
+  Py_buffer objectIDsView;
+  if (PyObject_GetBuffer(objectIDs.ptr(), &objectIDsView, PyBUF_SIMPLE)) {
+    PyBuffer_Release(&transformationsView);
+
+    const std::string objType = py::cast<std::string>((transformations.attr("__class__")).attr("__name__"));
+    throw std::runtime_error("Unable to get a data view in Scene.DuplicateObjects() method: " + objType);
+  }
+
+  const size_t objectIDsBufferSize = sizeof(u_int) * count;
+  if ((size_t)objectIDsView.len < objectIDsBufferSize) {
+    const std::string errorMsg = "Not enough objectIDs in the buffer of Scene.DuplicateObjects() method: " +
+        luxrays::ToString(objectIDsView.len) + " instead of " + luxrays::ToString(objectIDsBufferSize);
+
+    PyBuffer_Release(&objectIDsView);
+    PyBuffer_Release(&transformationsView);
+
+    throw std::runtime_error(errorMsg);
+  }
+  const size_t transformationsBufferSize = sizeof(float) * 16 * count;
+  if ((size_t)transformationsView.len < transformationsBufferSize) {
+    const std::string errorMsg = "Not enough matrices in the buffer of Scene.DuplicateObjects() method: " +
+        luxrays::ToString(transformationsView.len) + " instead of " + luxrays::ToString(transformationsBufferSize);
+
+    PyBuffer_Release(&objectIDsView);
+    PyBuffer_Release(&transformationsView);
+
+    throw std::runtime_error(errorMsg);
+  }
+
+  float *transformationsBuffer = (float *)transformationsView.buf;
+  u_int *objectIDsBuffer = (u_int *)objectIDsView.buf;
+
+  std::vector<std::string> srcNames;
+  srcNames.reserve(py::len(srcObjNames));
+  for (py::handle h : srcObjNames)
+    srcNames.push_back(py::cast<std::string>(h));
+
+  {
+    py::gil_scoped_release release;
+    scene->DuplicateObjects(srcNames, dstObjNameSuffix, count,
+        transformationsBuffer, objectIDsBuffer);
+  }
+
+  PyBuffer_Release(&transformationsView);
+  PyBuffer_Release(&objectIDsView);
+}
+
 static void Scene_DuplicateMotionObject(const SceneImplPtr & scene,
     const std::string &srcObjName,
     const std::string &dstObjName,
@@ -3397,6 +3467,9 @@ PYBIND11_MODULE(pyluxcore, m) {
     .def("DuplicateObject", &Scene_DuplicateObjectMulti)
     .def("DuplicateObject", &Scene_DuplicateMotionObject)
     .def("DuplicateObject", &Scene_DuplicateMotionObjectMulti)
+    .def("DuplicateObjects", &Scene_DuplicateObjectsBatch,
+      "Batch-duplicate several source objects in one call: "
+      "DuplicateObjects(srcNames: list[str], dstSuffix: str, count, transformations, objectIDs)")
     .def("DeleteObjects", &Scene_DeleteObjects)
     .def("DeleteLights", &Scene_DeleteLights)
     .def("UpdateObjectTransformation", &Scene_UpdateObjectTransformation)

@@ -391,6 +391,10 @@ public:
 		const std::string &srcObjName, const std::string &dstObjNamePrefix,
 		const unsigned int count, const float *transMat, const unsigned int *objectIDs
 	);
+	void DuplicateObjects(
+		const std::vector<std::string> &srcObjNames, const std::string &dstObjNameSuffix,
+		const unsigned int count, const float *transMat, const unsigned int *objectIDs
+	);
 	void DuplicateObject(
 		const std::string &srcObjName, const std::string &dstObjName,
 		const unsigned int steps, const float *times, const float *transMats,

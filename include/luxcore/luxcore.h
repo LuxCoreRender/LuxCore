@@ -1151,6 +1151,24 @@ public:
 	virtual void DuplicateObject(const std::string &srcObjName, const std::string &dstObjNamePrefix,
 			const unsigned int count, const float *transMat, const unsigned int *objectIDs = NULL) = 0;
 	/*!
+	 * \brief Duplicate several objects multiple times in instances, in one call.
+	 *
+	 * Same as calling the multi-copy DuplicateObject() once per source object,
+	 * but without the per-call overhead: useful when duplicating objects that
+	 * were exported as many submesh parts (one call per part would dominate).
+	 *
+	 * \param srcObjNames are the names of the objects to duplicate.
+	 * \param dstObjNameSuffix is appended to each source name to build the
+	 * destination prefix (the copy number is appended after it).
+	 * \param count is the number of copies to create per source object.
+	 * \param transMat is an array of transformation 4x4 matrices to use.
+	 * \param objectIDs is an array of object IDs that will be assigned to the duplicates.
+	 * If NULL is passed, the object ID of the source object will be copied to all duplicates.
+	 */
+	virtual void DuplicateObjects(const std::vector<std::string> &srcObjNames,
+			const std::string &dstObjNameSuffix, const unsigned int count,
+			const float *transMat, const unsigned int *objectIDs = NULL) = 0;
+	/*!
 	 * \brief Duplicate an object in a motion blur instance using the passed transformation.
 	 *
 	 * \param srcObjName is the name of the object to duplicate.
