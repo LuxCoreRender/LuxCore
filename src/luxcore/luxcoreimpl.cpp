@@ -1257,6 +1257,40 @@ void SceneImpl::DuplicateObject(const std::string &srcObjName, const std::string
 	API_END();
 }
 
+void SceneImpl::DuplicateObjects(const std::vector<std::string> &srcObjNames,
+		const std::string &dstObjNameSuffix, const unsigned int count,
+		const float *transMats, const unsigned int *objectIDs) {
+	API_BEGIN("{} objects, {}, {}, {}, {}", srcObjNames.size(), ToArgString(dstObjNameSuffix),
+			count, (void *)transMats, (void *)objectIDs);
+
+	// Invalidate the scene properties cache once for the whole batch
+	scenePropertiesCache->Clear();
+
+	for (const std::string &srcObjName : srcObjNames) {
+		const std::string dstObjNamePrefix = srcObjName + dstObjNameSuffix;
+		const float *transMat = transMats;
+		for (u_int i = 0; i < count; ++i) {
+			// I have to transpose the matrix
+			const Matrix4x4 mat(
+				transMat[0], transMat[4], transMat[8], transMat[12],
+				transMat[1], transMat[5], transMat[9], transMat[13],
+				transMat[2], transMat[6], transMat[10], transMat[14],
+				transMat[3], transMat[7], transMat[11], transMat[15]);
+			const Transform trans(mat);
+
+			const unsigned int objectID = objectIDs ? objectIDs[i] : 0xffffffff;
+
+			const string dstObjName = dstObjNamePrefix + ToString(i);
+			GetSlgScene().DuplicateObject(srcObjName, dstObjName, trans, objectID);
+
+			// Move to the next matrix
+			transMat += 16;
+		}
+	}
+
+	API_END();
+}
+
 void SceneImpl::DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
 		const u_int steps, const float *times, const float *transMats, const unsigned int objectID) {
 	API_BEGIN("{}, {}, {}, {}, {}, {}", ToArgString(srcObjName), ToArgString(dstObjName),
