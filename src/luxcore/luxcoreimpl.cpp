@@ -1266,26 +1266,17 @@ void SceneImpl::DuplicateObjects(const std::vector<std::string> &srcObjNames,
 	// Invalidate the scene properties cache once for the whole batch
 	scenePropertiesCache->Clear();
 
+	// Preallocate the mesh/object caches once for the whole batch (the index
+	// maps rehash on reserve, so this must not be done per source object)
+	GetSlgScene().ReserveDuplication((size_t)srcObjNames.size() * count);
+
 	for (const std::string &srcObjName : srcObjNames) {
 		const std::string dstObjNamePrefix = srcObjName + dstObjNameSuffix;
-		const float *transMat = transMats;
-		for (u_int i = 0; i < count; ++i) {
-			// I have to transpose the matrix
-			const Matrix4x4 mat(
-				transMat[0], transMat[4], transMat[8], transMat[12],
-				transMat[1], transMat[5], transMat[9], transMat[13],
-				transMat[2], transMat[6], transMat[10], transMat[14],
-				transMat[3], transMat[7], transMat[11], transMat[15]);
-			const Transform trans(mat);
-
-			const unsigned int objectID = objectIDs ? objectIDs[i] : 0xffffffff;
-
-			const string dstObjName = dstObjNamePrefix + ToString(i);
-			GetSlgScene().DuplicateObject(srcObjName, dstObjName, trans, objectID);
-
-			// Move to the next matrix
-			transMat += 16;
-		}
+		// Batch per source object: the src lookup and base mesh resolution
+		// happen once per src instead of once per instance (the transform
+		// matrices and object IDs are shared by all the srcs)
+		GetSlgScene().DuplicateObjects(srcObjName, dstObjNamePrefix,
+				count, transMats, objectIDs);
 	}
 
 	API_END();

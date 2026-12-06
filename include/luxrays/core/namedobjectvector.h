@@ -19,15 +19,13 @@
 #ifndef _LUXRAYS_NAMEDOBJECTVECTOR_H
 #define	_LUXRAYS_NAMEDOBJECTVECTOR_H
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 #include <ostream>
 #include <ranges>
 
-#include <boost/bimap.hpp>
-#include <boost/bimap/unordered_set_of.hpp>
+#include <tsl/robin_map.h>
 
 #include "luxrays/luxrays.h"
 #include "luxrays/usings.h"
@@ -38,23 +36,6 @@ namespace slg {
 }
 
 namespace luxrays {
-using NamedObjectRefWrapper = std::reference_wrapper<const luxrays::NamedObject>;
-}
-
-namespace luxrays {
-
-inline std::size_t hash_value(const luxrays::NamedObjectRefWrapper & no)
-{
-	boost::hash<std::string> hasher;
-	return hasher(no.get().GetName());
-}
-
-inline bool operator==(
-	luxrays::NamedObjectRefWrapper const& lhs,
-	luxrays::NamedObjectRefWrapper const& rhs
-) {
-	return std::addressof(lhs.get()) == std::addressof(rhs.get());
-}
 
 struct UndefinedNamedObjectError : public std::runtime_error {
 	UndefinedNamedObjectError(const std::string& msg) : std::runtime_error(msg) {}
@@ -125,6 +106,23 @@ public:
 
 	u_int GetSize()const;
 
+	/// Reserve space for n objects (object vector + both index maps), so that
+	/// bulk insertions (e.g. object duplication batches) don't rehash while
+	/// growing to millions of entries. No-op when n is not above the
+	/// previously reserved capacity (tsl::robin_map::reserve() rehashes
+	/// unconditionally, so calling it on every batch would be quadratic)
+	void Reserve(const size_t n) {
+		// Round up with headroom: tsl::robin_map::reserve() rehashes
+		// unconditionally, so repeated small increments would be quadratic
+		const size_t target = (n * 5) / 4 + 16;
+		if (target <= reservedCapacity)
+			return;
+		reservedCapacity = target;
+		objs.reserve(target);
+		name2index.reserve(target);
+		ptr2index.reserve(target);
+	}
+
 	auto ViewNames() const {
 		// Returns a view of references to the object names
 		return objs | std::views::transform([](const auto& obj) -> const std::string & {
@@ -152,21 +150,16 @@ public:
 private:
 	friend class slg::ExtMeshCache;
 
-	using Name2IndexType = boost::bimap<
-		boost::bimaps::unordered_set_of<std::string>,
-		boost::bimaps::unordered_set_of<u_int>
-	> ;
-
-	using Index2ObjType = boost::bimap<
-		boost::bimaps::unordered_set_of<u_int>,
-		boost::bimaps::unordered_set_of<luxrays::NamedObjectRefWrapper>
-	>;
-
 	// Declaration order matters for construction/destruction!
 	// Please do not modify
 	std::vector<NamedObjectUPtr> objs;
-	Name2IndexType name2index;
-	Index2ObjType index2obj;
+
+	// Flat hash maps replacing the former boost::bimaps: one hash per
+	// lookup/insert instead of multi_index node machinery (this container
+	// can hold millions of entries when duplicating object instances)
+	tsl::robin_map<std::string, u_int> name2index;
+	tsl::robin_map<const NamedObject *, u_int> ptr2index;
+	size_t reservedCapacity = 0;
 
 
 };

@@ -45,22 +45,22 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 
 	const std::string name = obj->GetName();
 
-	if (IsObjDefined(name)) {
+	auto it = name2index.find(name);
+	if (it != name2index.end()) {
 		// The object already exists in the container
 
 		// Update name/object definition
-		const u_int index = GetIndex(name);
+		const u_int index = it->second;
+		NamedObject *oldPtr = objs[index].get();
 		std::swap(objs[index], obj);  // warning: obj now contains the old object
 
 		// Get reference on new object in container
 		auto& newObjRef = *objs[index];
 
-		// Update index structures
-		name2index.left.erase(name);
-		name2index.insert(Name2IndexType::value_type(name, index));
-
-		index2obj.left.erase(index);
-		index2obj.insert(Index2ObjType::value_type(index, std::ref(*objs[index])));
+		// Update index structures (name mapping is unchanged, only the
+		// object pointer at this index changed)
+		ptr2index.erase(oldPtr);
+		ptr2index.emplace(objs[index].get(), index);
 
 		// Return
 		return std::make_tuple(std::ref(newObjRef), std::move(obj));
@@ -75,8 +75,8 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 		auto& newObjRef = *objs.back();
 
 		// Update index structures
-		name2index.insert(Name2IndexType::value_type(name, index));
-		index2obj.insert(Index2ObjType::value_type(index, std::ref(*objs.back())));
+		name2index.emplace(name, index);
+		ptr2index.emplace(objs.back().get(), index);
 
 		return std::make_tuple(std::ref(newObjRef), std::move(std::unique_ptr<NamedObject>()));
 	}
@@ -84,7 +84,7 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 
 
 bool NamedObjectVector::IsObjDefined(const string &name) const {
-	return (name2index.left.count(name) > 0);
+	return (name2index.find(name) != name2index.end());
 }
 
 NamedObjectConstRef NamedObjectVector::GetObj(const string &name) const {
@@ -104,9 +104,9 @@ NamedObjectRef NamedObjectVector::GetObj(const u_int index) {
 }
 
 u_int NamedObjectVector::GetIndex(const string &name) const {
-	Name2IndexType::left_const_iterator it = name2index.left.find(name);
+	auto it = name2index.find(name);
 
-	if (it == name2index.left.end())
+	if (it == name2index.end())
 		throw UndefinedNamedObjectError(
 			"Reference to an undefined NamedObject name: " + name
 		);
@@ -115,9 +115,9 @@ u_int NamedObjectVector::GetIndex(const string &name) const {
 }
 
 u_int NamedObjectVector::GetIndex(NamedObjectConstRef o) const {
-	Index2ObjType::right_const_iterator it = index2obj.right.find(o);
+	auto it = ptr2index.find(&o);
 
-	if (it == index2obj.right.end())
+	if (it == ptr2index.end())
 		throw UndefinedNamedObjectError(
 			"Reference to an undefined NamedObject pointer: " + luxrays::ToString(&o)
 		);
@@ -126,25 +126,18 @@ u_int NamedObjectVector::GetIndex(NamedObjectConstRef o) const {
 }
 
 const string &NamedObjectVector::GetName(const u_int index) const {
-	Name2IndexType::right_const_iterator it = name2index.right.find(index);
-
-	if (it == name2index.right.end())
+	if (index >= objs.size())
 		throw UndefinedNamedObjectError(
 			"Reference to an undefined NamedObject index: " + luxrays::ToString(index)
 		);
 	else
-		return it->second;
+		return objs[index]->GetName();
 }
 
 const string &NamedObjectVector::GetName(NamedObjectConstRef o) const {
-	Name2IndexType::right_const_iterator it = name2index.right.find(GetIndex(o));
-
-	if (it == name2index.right.end())
-		throw UndefinedNamedObjectError(
-			"Reference to an undefined NamedObject: " + luxrays::ToString(&o)
-		);
-	else
-		return it->second;
+	// Throws if the object is not in the container
+	GetIndex(o);
+	return o.GetName();
 }
 
 u_int NamedObjectVector::GetSize()const {
@@ -168,34 +161,25 @@ NamedObjectUPtr NamedObjectVector::DeleteObj<NamedObject>(const string &name) {
 	auto removeObjIndex = GetIndex(name);
 	auto lastObjIndex = objs.size() - 1;
 
-	// Record names
-	const std::string removeObjName{objs[removeObjIndex]->GetName()};
-	const std::string lastObjName{objs[lastObjIndex]->GetName()};
-
 	if (lastObjIndex != removeObjIndex)
 	{
+		NamedObject *removedPtr = objs[removeObjIndex].get();
+		NamedObject *lastPtr = objs[lastObjIndex].get();
 
 		std::swap(objs[removeObjIndex], objs[lastObjIndex]);
 
-		// redo links
-		name2index.left.erase(removeObjName);
-		name2index.left.erase(lastObjName);
-		name2index.insert(Name2IndexType::value_type(lastObjName, removeObjIndex));
-
-		index2obj.left.erase(lastObjIndex);
-		index2obj.left.erase(removeObjIndex);
-		index2obj.insert(
-			Index2ObjType::value_type(
-				removeObjIndex, std::ref(*objs[removeObjIndex])
-			)
-		);
-
+		// redo links: the removed name/pointer are gone, the last object
+		// moved to removeObjIndex
+		name2index.erase(name);
+		ptr2index.erase(removedPtr);
+		name2index[objs[removeObjIndex]->GetName()] = removeObjIndex;
+		ptr2index[lastPtr] = removeObjIndex;
 	}
 	else
 	{
 		// last
-		name2index.left.erase(removeObjName);
-		index2obj.left.erase(removeObjIndex);
+		name2index.erase(name);
+		ptr2index.erase(objs[removeObjIndex].get());
 	}
 
 	// remove last
@@ -254,15 +238,11 @@ string NamedObjectVector::ToString() const {
 	ss << ",\n";
 
 	ss << "name2index[";
-	PrintMap(name2index.left, ss);
-	ss << ", ";
-	PrintMap(name2index.right, ss);
+	PrintMap(name2index, ss);
 	ss << "],\n";
 
-	ss << "index2obj[";
-	PrintMap(index2obj.left, ss);
-	ss << ", ";
-	PrintMap(index2obj.right, ss);
+	ss << "ptr2index[";
+	PrintMap(ptr2index, ss);
 	ss << "]\n";
 
 	ss << "]";
