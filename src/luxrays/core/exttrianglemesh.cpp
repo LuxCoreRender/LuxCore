@@ -371,7 +371,9 @@ void ExtTriangleMesh::CompactVertexData() {
 void ExtTriangleMesh::Preprocess() {
 	// Compute all triangle normals
 	const auto verts = GetVertices();
-	#pragma omp parallel for
+	// Spawning an OMP team per small mesh (e.g. thousands of tiny submeshes)
+	// costs far more than the serial loop
+	#pragma omp parallel for if (tris.Count() > 4096)
 	for (long long i = 0; i < tris.Count(); ++i)
 		triNormals[i] = tris[i].GetGeometryNormal(verts);
 
