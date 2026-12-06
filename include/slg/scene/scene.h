@@ -233,6 +233,21 @@ public:
 			const luxrays::Transform &trans, const u_int dstObjID);
 	void DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
 			const luxrays::MotionSystem &ms, const u_int dstObjID);
+	// Batch version: duplicates srcObjName count times (dst names are
+	// dstObjNamePrefix + index). The source object lookup and mesh type
+	// resolution are hoisted out of the per-instance loop, and each new
+	// instance mesh reference is taken from DefineMesh's return value
+	// instead of a second cache lookup (one name hash per instance instead
+	// of several)
+	void DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Preallocate the mesh/object caches for a duplication batch of n total
+	// new instances (must be called once before the DuplicateObjects loop,
+	// not per source object: the index maps rehash on reserve)
+	void ReserveDuplication(const size_t n) {
+		extMeshCache.Reserve(extMeshCache.GetSize() + n);
+		objDefs.Reserve(objDefs.GetSize() + n);
+	}
 	void UpdateObjectMaterial(const std::string &objName, const std::string &matName);
 	void UpdateObjectTransformation(const std::string &objName, const luxrays::Transform &trans);
 

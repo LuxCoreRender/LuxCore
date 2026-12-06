@@ -66,6 +66,9 @@ public:
 	u_int GetSize() const {
 		return objs.GetSize();
 	}
+	void Reserve(const size_t n) {
+		objs.Reserve(n);
+	}
 	auto GetSceneObjectNames() const {
 		return objs.GetNames();
 	}

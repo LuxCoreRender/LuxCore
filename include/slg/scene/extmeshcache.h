@@ -56,6 +56,9 @@ public:
 	ExtMeshUPtr DeleteExtMesh(const std::string &meshName);
 
 	u_int GetSize() const;
+	void Reserve(const size_t n) {
+		meshes.Reserve(n);
+	}
 	auto GetExtMeshNames() const {
 		return meshes.GetNames();
 	}

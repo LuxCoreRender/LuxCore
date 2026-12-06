@@ -417,6 +417,82 @@ void Scene::DuplicateObject(const std::string &srcObjName, const std::string &ds
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
+void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
+		const u_int count, const float *transMats, const u_int *objectIDs) {
+	auto& srcObj = objDefs.GetSceneObject(srcObjName);
+	auto& srcMesh = srcObj.GetExtMesh();
+
+	// Resolve the base triangle mesh once, hoisted out of the per-instance
+	// loop (the source name is looked up and hashed only once per batch)
+	const ExtTriangleMesh *baseMeshConst;
+	switch (srcMesh.GetType()) {
+		case TYPE_EXT_TRIANGLE:
+			baseMeshConst = static_cast<const ExtTriangleMesh *>(&srcMesh);
+			break;
+		case TYPE_EXT_TRIANGLE_INSTANCE:
+			baseMeshConst = &static_cast<const ExtTriangleMesh&>(
+					static_cast<const ExtInstanceTriangleMesh&>(srcMesh).GetTriangleMesh()
+				);
+			break;
+		case TYPE_EXT_TRIANGLE_MOTION:
+			baseMeshConst = &static_cast<const ExtTriangleMesh&>(
+					static_cast<const ExtMotionTriangleMesh&>(srcMesh).GetTriangleMesh()
+				);
+			break;
+		default:
+			throw runtime_error("Unknown mesh type in Scene::DuplicateObjects(): "
+					+ ToString(srcMesh.GetType()));
+	}
+	// Non-const base mesh reference, fetched once for the whole batch
+	auto& baseMesh = dynamic_cast<ExtTriangleMesh&>(
+			extMeshCache.GetExtMesh(baseMeshConst->GetName()));
+
+	const u_int srcObjID = srcObj.GetID();
+	auto& srcMat = srcObj.GetMaterial();
+	const bool isLightSource = srcMat.IsLightSource();
+
+	for (u_int i = 0; i < count; ++i) {
+		// I have to transpose the matrix
+		const float *transMat = transMats + 16 * i;
+		const Matrix4x4 mat(
+				transMat[0], transMat[4], transMat[8], transMat[12],
+				transMat[1], transMat[5], transMat[9], transMat[13],
+				transMat[2], transMat[6], transMat[10], transMat[14],
+				transMat[3], transMat[7], transMat[11], transMat[15]);
+		const Transform trans(mat);
+
+		const u_int objID = objectIDs ? objectIDs[i] : 0xffffffff;
+
+		const string dstObjName = dstObjNamePrefix + ToString(i);
+		const string instanceShapeName = "InstanceMesh-" + dstObjName;
+
+		// Create the instance mesh; DefineMesh returns a reference to it,
+		// use it directly instead of looking the name up in the cache again
+		auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(baseMesh, trans);
+		iMesh->SetName(instanceShapeName);
+		auto [newMesh, oldMeshPtr] = DefineMesh(std::move(iMesh));
+
+		auto dstObj = std::make_unique<SceneObject>(
+			newMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
+			srcObj.IsCameraInvisible()
+		);
+		dstObj->SetName(dstObjName);
+		auto [dstObjRef, oldObjPtr] = objDefs.DefineSceneObject(std::move(dstObj));
+
+		// Check if it is a light source
+		if (isLightSource) {
+			SDL_LOG(
+				"The " << dstObjName << " object is a light sources with "
+				<< dstObjRef.GetExtMesh().GetTotalTriangleCount() << " triangles"
+			);
+
+			objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
+		}
+	}
+
+	editActions.AddActions(GEOMETRY_EDIT);
+}
+
 void Scene::DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
 		const MotionSystem &ms, const u_int dstObjID) {
 	auto& srcObj = objDefs.GetSceneObject(srcObjName);
