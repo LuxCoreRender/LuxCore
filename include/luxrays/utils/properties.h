@@ -779,6 +779,17 @@ public:
 	 */
 	bool IsDefined(const std::string &propName) const;
 
+	// Lock-free read accessors: safe only while no thread is writing this
+	// Properties object (e.g. parsing scene objects in parallel from a const
+	// Properties). Unlike Get()/IsDefined() they neither lock mtx nor clone.
+	bool IsDefinedPtr(const std::string &propName) const {
+		return props.find(propName) != props.end();
+	}
+	const Property *GetPtr(const std::string &propName) const {
+		auto it = props.find(propName);
+		return it == props.end() ? nullptr : it->second.get();
+	}
+
 	/*!
 	 * \brief Deletes a Property with the given name.
 	 *

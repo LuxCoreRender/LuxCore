@@ -66,10 +66,11 @@ void Scene::ParseObjects(const Properties &props) {
 	double lastPrint = WallClockTime();
 	u_int objCount = 0;
 	if (!serialPath) {
-		// Create the objects in parallel; define them serially in the
+		// Parse the definitions in parallel; define them serially in the
 		// original key order so object insertion order, harlequin IDs and
-		// triangle-light creation order are unchanged. CreateObject only
-		// reads props/materials/meshes at this point.
+		// triangle-light creation order are unchanged. ParseObjectDefinition
+		// only reads props/materials/meshes at this point (pending instance/
+		// motion meshes are inserted later, in the serial phase).
 		const size_t objTotal = objKeys.size();
 		std::vector<u_int> objIDs(objTotal);
 		for (size_t i = 0; i < objTotal; ++i) {
@@ -79,23 +80,25 @@ void Scene::ParseObjects(const Properties &props) {
 					(((u_int)(RadicalInverse(index + 1, 3) * 255.f + .5f)) << 8) |
 					(((u_int)(RadicalInverse(index + 1, 5) * 255.f + .5f)) << 16);
 		}
-		std::vector<SceneObjectUPtr> objPtrs(objTotal);
+		// Phase A: parse the definitions and build the pending instance/motion
+		// meshes in parallel, WITHOUT the mesh-def lock. Nothing writes the
+		// mesh cache in this phase (inline .ply/.vertices and bake objects
+		// were routed to the serial path by the pre-scan above), so the cache
+		// reads in ParseObjectDefinition are race-free.
+		std::vector<PendingObject> pendings(objTotal);
 		tbb::parallel_for(tbb::blocked_range<size_t>(0, objTotal),
 			[&](const tbb::blocked_range<size_t> &r) {
-				for (size_t i = r.begin(); i < r.end(); ++i) {
-					// CreateObject reads extMeshCache (IsExtMeshDefined/GetExtMesh)
-					// and writes it (DefineMesh of instance/motion meshes). The
-					// writes lock MeshDefMutex internally, but the reads must be
-					// under the same lock or they can observe a bimap mid-update
-					// (name present in the object list but not yet in the index)
-					// and wrongly report "Unknown shape".
-					std::lock_guard<std::recursive_mutex> meshLock(MeshDefMutex());
-					objPtrs[i] = CreateObject(objIDs[i], Property::ExtractField(objKeys[i], 2), props);
-				}
+				for (size_t i = r.begin(); i < r.end(); ++i)
+					pendings[i] = ParseObjectDefinition(objIDs[i], Property::ExtractField(objKeys[i], 2), props);
 			});
+		// Phase B: define serially in the original key order, so object
+		// insertion order, harlequin IDs and triangle-light creation order
+		// are unchanged. Pending meshes are inserted into the mesh cache
+		// here (DefineParsedObject -> DefineMesh takes the lock per mesh).
 		for (size_t i = 0; i < objTotal; ++i) {
 			const string objName = Property::ExtractField(objKeys[i], 2);
-			auto [obj, oldObjPtr] = objDefs.DefineSceneObject(std::move(objPtrs[i]));
+			auto scnObj = DefineParsedObject(pendings[i], props);
+			auto [obj, oldObjPtr] = objDefs.DefineSceneObject(std::move(scnObj));
 
 			// Check if it is a light source
 			auto& mat = obj.GetMaterial();
@@ -164,24 +167,43 @@ void Scene::ParseObjects(const Properties &props) {
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
-SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objName, const Properties &props) {
+// Lock-free property reads for the parallel object-parse phase:
+// Properties::Get()/IsDefined() lock a mutex and clone the Property on every
+// call, which would serialize the parallel phase. Safe here because the
+// Properties object is not written while objects are being parsed.
+static bool PropDefined(const Properties &props, const std::string &name) {
+	return props.GetPtr(name) != nullptr;
+}
+
+template<class T>
+static T PropGet(const Properties &props, const std::string &name, const T &defaultVal) {
+	const Property *p = props.GetPtr(name);
+	if (p == nullptr || p->GetSize() == 0)
+		return defaultVal;
+	return p->Get<T>();
+}
+
+Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, const string &objName, const Properties &props) {
 	const string propName = "scene.objects." + objName;
 
 	// Extract the material name
-	const string matName = props.Get(Property(propName + ".material")("")).Get<string>();
+	const string matName = PropGet(props, propName + ".material", string(""));
 	if (matName == "")
 		throw runtime_error("Syntax error in object material reference: " + objName);
 
 	// Get the material
 	if (!matDefs.IsMaterialDefined(matName))
 		throw runtime_error("Unknown material: " + matName);
-	MaterialRef mat = matDefs.GetMaterial(matName);
+
+	PendingObject p;
+	p.objName = objName;
+	p.mat = &matDefs.GetMaterial(matName);
 
 	// Get the mesh
 	string shapeName;
-	if (props.IsDefined(propName + ".ply")) {
+	if (PropDefined(props, propName + ".ply")) {
 		// For compatibility with the past SDL syntax
-		shapeName = props.Get(Property(propName + ".ply")("")).Get<string>();
+		shapeName = PropGet(props, propName + ".ply", string(""));
 
 		if (!extMeshCache.IsExtMeshDefined(shapeName)) {
 			// It is a mesh to define
@@ -192,14 +214,13 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 			mesh.SetShapeName(shapeName);
 			shape->SetName(shapeName);
 
-			const Matrix4x4 mat = props.Get(Property(propName +
-				".appliedtransformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			const Matrix4x4 mat = PropGet(props, propName + ".appliedtransformation", Matrix4x4::MAT_IDENTITY);
 			mesh.SetLocal2World(Transform(mat));
 
 			DefineShape(std::move(shape));
 			DefineMesh(std::move(meshes[0]));
 		}
-	} else if (props.IsDefined(propName + ".vertices")) {
+	} else if (PropDefined(props, propName + ".vertices")) {
 		// For compatibility with the past SDL syntax
 		shapeName = "InlinedMesh-" + objName;
 
@@ -214,8 +235,8 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 			DefineShape(std::move(shape));
 			DefineMesh(std::move(meshes[0]));
 		}
-	} else if (props.IsDefined(propName + ".shape")) {
-		shapeName = props.Get(Property(propName + ".shape")("")).Get<string>();
+	} else if (PropDefined(props, propName + ".shape")) {
+		shapeName = PropGet(props, propName + ".shape", string(""));
 
 		if (!extMeshCache.IsExtMeshDefined(shapeName))
 			throw runtime_error("Unknown shape: " + shapeName);
@@ -223,23 +244,21 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 		throw runtime_error("Missing shape in object definition: " + objName);
 
 	// Check if I have to use a motion mesh, instance mesh or normal mesh
-	std::string meshName;
-	if (props.IsDefined(propName + ".motion.0.time")) {
+	if (PropDefined(props, propName + ".motion.0.time")) {
 		// Build the motion system
 		vector<float> times;
 		vector<Transform> transforms;
 		for (u_int i = 0;; ++i) {
 			const string prefix = propName + ".motion." + ToString(i);
-			if (!props.IsDefined(prefix +".time"))
+			if (!PropDefined(props, prefix + ".time"))
 				break;
 
-			const float t = props.Get(prefix +".time").Get<double>();
+			const float t = PropGet(props, prefix + ".time", 0.0);
 			if (i > 0 && t <= times.back())
 				throw runtime_error(objName + " motion time must be monotonic");
 			times.push_back(t);
 
-			const Matrix4x4 mat = props.Get(Property(prefix +
-				".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+			const Matrix4x4 mat = PropGet(props, prefix + ".transformation", Matrix4x4::MAT_IDENTITY);
 			// NOTE: Transform for MotionSystem are global2local for scene objects
 			// and not local2global for camera
 			transforms.push_back(Inverse(Transform(mat)));
@@ -247,33 +266,57 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 
 		MotionSystem ms(times, transforms);
 		const string motionShapeName = "MotionMesh-" + objName;
-		DefineMesh(motionShapeName, shapeName, ms);
-
-		//mesh = extMeshCache.GetExtMesh(motionShapeName);
-		meshName = motionShapeName;
-	} else if (props.IsDefined(propName + ".transformation")) {
-		const Matrix4x4 mat = props.Get(Property(propName +
-			".transformation")(Matrix4x4::MAT_IDENTITY)).Get<Matrix4x4>();
+		// Build the motion mesh now, but defer its insertion into the mesh
+		// cache to DefineParsedObject() (serial), so this function only reads
+		// the cache and can run in parallel
+		auto &baseMesh = extMeshCache.GetExtMesh(shapeName);
+		try {
+			auto &etMesh = dynamic_cast<ExtTriangleMesh &>(baseMesh);
+			auto motMesh = std::make_unique<ExtMotionTriangleMesh>(etMesh, ms);
+			motMesh->SetName(motionShapeName);
+			p.pendingMesh = std::move(motMesh);
+		} catch (std::bad_cast &) {
+			throw runtime_error("Wrong mesh type in Scene::ParseObjectDefinition(): " + shapeName);
+		}
+		p.meshName = motionShapeName;
+	} else if (PropDefined(props, propName + ".transformation")) {
+		const Matrix4x4 mat = PropGet(props, propName + ".transformation", Matrix4x4::MAT_IDENTITY);
 
 		const string InstanceShapeName = "InstanceMesh-" + objName;
-		DefineMesh(InstanceShapeName, shapeName, Transform(mat));
-
-		//mesh = extMeshCache.GetExtMesh(InstanceShapeName);
-		meshName = InstanceShapeName;
+		auto &baseMesh = extMeshCache.GetExtMesh(shapeName);
+		try {
+			auto &etMesh = dynamic_cast<ExtTriangleMesh &>(baseMesh);
+			auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(etMesh, Transform(mat));
+			iMesh->SetName(InstanceShapeName);
+			p.pendingMesh = std::move(iMesh);
+		} catch (std::bad_cast &) {
+			throw runtime_error("Wrong mesh type in Scene::ParseObjectDefinition(): " + shapeName);
+		}
+		p.meshName = InstanceShapeName;
 	} else {
-		//mesh = extMeshCache.GetExtMesh(shapeName);
-		meshName = shapeName;
+		p.meshName = shapeName;
 	}
-	ExtMeshRef mesh = extMeshCache.GetExtMesh(meshName);
 
-	const u_int objID = props.Get(Property(propName + ".id")(defaultObjID)).Get<u_int>();
-	const bool cameraInvisible = props.Get(Property(propName + ".camerainvisible")(false)).Get<bool>();
+	p.objID = PropGet(props, propName + ".id", defaultObjID);
+	p.cameraInvisible = PropGet(props, propName + ".camerainvisible", false);
+
+	return p;
+}
+
+SceneObjectUPtr Scene::DefineParsedObject(PendingObject &p, const Properties &props) {
+	const string propName = "scene.objects." + p.objName;
+
+	// Insert the pending instance/motion mesh into the cache (serial), else
+	// just reference the existing mesh
+	ExtMeshRef mesh = p.pendingMesh
+		? std::get<0>(DefineMesh(std::move(p.pendingMesh)))
+		: extMeshCache.GetExtMesh(p.meshName);
 
 	// Build the scene object
-	auto scnObj = std::make_unique<SceneObject>(mesh, mat, objID, cameraInvisible);
-	scnObj->SetName(objName);
+	auto scnObj = std::make_unique<SceneObject>(mesh, *p.mat, p.objID, p.cameraInvisible);
+	scnObj->SetName(p.objName);
 
-	if (props.IsDefined(propName + ".bake.combined.file")) {
+	if (PropDefined(props, propName + ".bake.combined.file")) {
 		ImageMapUPtr imgMap = ImageMap::FromProperties(props, propName + ".bake.combined");
 
 		// Add the image map to the cache
@@ -281,10 +324,10 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 		imgMap->SetName(name);
 		imgMapCache.DefineImageMap(std::move(imgMap));
 
-		const u_int uvIndex = Clamp(props.Get(Property(propName + ".bake.combined.uvindex")(0)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
+		const u_int uvIndex = Clamp(PropGet(props, propName + ".bake.combined.uvindex", 0u), 0u, EXTMESH_MAX_DATA_COUNT);
 
 		scnObj->SetBakeMap(*imgMap, COMBINED, uvIndex);
-	} else if (props.IsDefined(propName + ".bake.lightmap.file")) {
+	} else if (PropDefined(props, propName + ".bake.lightmap.file")) {
 		auto imgMap = ImageMap::FromProperties(props, propName + ".bake.lightmap");
 
 		// Add the image map to the cache
@@ -292,12 +335,17 @@ SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objN
 		imgMap->SetName(name);
 		auto& ref = imgMapCache.DefineImageMap(std::move(imgMap));
 
-		const u_int uvIndex = Clamp(props.Get(Property(propName + ".bake.lightmap.uvindex")(0)).Get<u_int>(), 0u, EXTMESH_MAX_DATA_COUNT);
+		const u_int uvIndex = Clamp(PropGet(props, propName + ".bake.lightmap.uvindex", 0u), 0u, EXTMESH_MAX_DATA_COUNT);
 
 		scnObj->SetBakeMap(ref, LIGHTMAP, uvIndex);
 	}
 
 	return scnObj;
+}
+
+SceneObjectUPtr Scene::CreateObject(const u_int defaultObjID, const string &objName, const Properties &props) {
+	PendingObject p = ParseObjectDefinition(defaultObjID, objName, props);
+	return DefineParsedObject(p, props);
 }
 
 void Scene::DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
