@@ -296,10 +296,11 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 			throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
 				+ "' vertex map index " + ToString(g) + " out of range of shape '"
 				+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
-	// Avoid double registration when a mesh is redefined
-	for (auto &sm : shape.GetSubmeshes())
-		if (&sm.get() == &mesh)
-			return;
+	// Avoid double registration when a mesh is redefined (O(1) membership
+	// test: a linear scan here is O(submesh count) per registered mesh,
+	// i.e. O(n^2) when a shape groups hundreds of thousands of submeshes)
+	if (shape.HasSubmesh(mesh))
+		return;
 	shape.AddSubmesh(mesh);
 }
 

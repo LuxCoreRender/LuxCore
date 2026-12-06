@@ -88,14 +88,15 @@ public:
 		AllocateLayer(layerIndex, layerSize);
 		auto layerSpan = GetLayerSpan(layerIndex);
 
-		std::copy(
+		// Parallel copy only pays off for large layers: for small ones (e.g.
+		// a per-triangle AOV of a 2-triangle submesh) the backend task
+		// dispatch costs far more than the copy itself
 #if !defined(__clang__)
-			std::execution::par,
+		if (layerSize > 4096)
+			std::copy(std::execution::par, in.begin(), in.end(), layerSpan.begin());
+		else
 #endif
-			in.begin(),
-			in.end(),
-			layerSpan.begin()
-		);
+			std::copy(in.begin(), in.end(), layerSpan.begin());
 		if (layerSize) _size = layerSize;
 	}
 
@@ -126,14 +127,12 @@ public:
 
 			auto srcSpan = GetLayerSpan(layerIndex);
 			auto dstSpan = std::span(res.get(), GetLayerSize());
-			std::copy(
 #if !defined(__clang__)
-				std::execution::par,
+			if (GetLayerSize() > 4096)
+				std::copy(std::execution::par, srcSpan.begin(), srcSpan.end(), dstSpan.begin());
+			else
 #endif
-				srcSpan.begin(),
-				srcSpan.end(),
-				dstSpan.begin()
-			);
+				std::copy(srcSpan.begin(), srcSpan.end(), dstSpan.begin());
 
 			return std::make_tuple(res, GetLayerSize());
 		}

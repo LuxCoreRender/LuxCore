@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "luxrays/core/namedobject.h"
@@ -68,18 +69,24 @@ public:
 	// Replace the canonical buffer (Buffer copy: shares the storage)
 	void SetVertices(const luxrays::VertexBuffer &v) { vertices = v; }
 
-	// Register a submesh already defined in the scene mesh cache
+	// Register a submesh already defined in the scene mesh cache. Membership
+	// is tracked in submeshSet so AddSubmesh/HasSubmesh stay O(1) even for
+	// shapes with hundreds of thousands of submeshes (a linear scan of
+	// submeshes per registration is O(n^2) on such shapes)
 	void AddSubmesh(luxrays::ExtTriangleMesh &mesh) {
-		for (auto &sm : submeshes)
-			if (&sm.get() == &mesh)
-				return;
+		if (!submeshSet.insert(&mesh).second)
+			return;
 		submeshes.emplace_back(mesh);
 	}
 	void RemoveSubmesh(luxrays::ExtTriangleMesh &mesh) {
+		submeshSet.erase(&mesh);
 		submeshes.erase(
 			std::remove_if(submeshes.begin(), submeshes.end(),
 				[&](const auto &r) { return &r.get() == &mesh; }),
 			submeshes.end());
+	}
+	bool HasSubmesh(const luxrays::ExtTriangleMesh &mesh) const {
+		return submeshSet.find(&mesh) != submeshSet.end();
 	}
 	// Register a submesh not yet defined in the scene mesh cache: the Shape
 	// keeps ownership until ReleaseOwnedMeshes() hands the meshes over to
@@ -117,6 +124,9 @@ public:
 private:
 	luxrays::VertexBuffer vertices;
 	std::vector<std::reference_wrapper<luxrays::ExtTriangleMesh>> submeshes;
+	// Mirror of submeshes for O(1) membership tests (runtime-only, like
+	// submeshes itself: the links are rebuilt on load through AddSubmesh)
+	std::unordered_set<const luxrays::ExtTriangleMesh *> submeshSet;
 	std::vector<luxrays::ExtTriangleMeshUPtr> ownedMeshes;
 	// Sub-shapes adopted through AddSubshape(ShapeUPtr&&), kept alive because
 	// their meshes hold a const reference to them
