@@ -30,4 +30,5 @@ py::tuple compute_submeshes_c(
 	bool is_viewport_render,
 	bool use_instancing,
 	bool share_points,
-	std::string mesh_key);
+	std::string mesh_key,
+	bool columnar = false);  // return one flat columnar dict instead of per-submesh dicts
