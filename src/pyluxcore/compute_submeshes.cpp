@@ -375,7 +375,8 @@ py::tuple compute_submeshes_c(
 	bool is_viewport_render,
 	bool use_instancing,
 	bool share_points,
-	std::string mesh_key)
+	std::string mesh_key,
+	bool columnar)
 {
 	// ---- validate shapes and grab raw pointers (GIL held) ----
 	if (vertex_points.ndim() != 2 || vertex_points.shape(1) != 3)
@@ -1016,6 +1017,135 @@ py::tuple compute_submeshes_c(
 		return wrap_owned_buf<float>(std::move(ref.owned), {(py::ssize_t)P, (py::ssize_t)k});
 	};
 
+	py::dict info;
+	info["duration"] = R.duration;
+	info["num_points"] = (py::ssize_t)R.num_points;
+	info["num_raw"] = (py::ssize_t)R.num_raw;
+	py::dict stages;
+	for (auto &s : R.timer.stages)
+		stages[s.first.c_str()] = s.second;
+	info["stages"] = stages;
+
+	const size_t G = R.submeshes.size();
+
+	if (columnar) {
+		// Columnar result: one flat buffer per attribute kind plus per-submesh
+		// offsets, instead of one dict (with ~8 numpy arrays) per submesh.
+		// Scene.DefineShapeExt accepts this form directly; it avoids a pybind
+		// round-trip per submesh in both directions (e.g. 202k dicts -> ~10
+		// arrays for an object exported as hundreds of thousands of parts)
+		py::dict col;
+		col["columnar"] = true;
+
+		py::list names;
+		py::array_t<int32_t> mats((py::ssize_t)G), slots((py::ssize_t)G);
+		auto mats_u = mats.mutable_unchecked<1>();
+		auto slots_u = slots.mutable_unchecked<1>();
+		for (size_t g = 0; g < G; ++g) {
+			names.append(py::str(R.submeshes[g].name));
+			mats_u(g) = (int32_t)R.submeshes[g].mat;
+			slots_u(g) = (int32_t)R.submeshes[g].slot;
+		}
+
+		size_t total_tri = 0, total_rows = 0, total_vi = 0;
+		for (auto &sm : R.submeshes) {
+			total_tri += sm.triangles.size();
+			total_rows += sm.n_points;
+			total_vi += sm.vertex_indices.size();
+		}
+		py::array_t<uint32_t> triangles((py::ssize_t)total_tri);
+		py::array_t<int64_t> tri_off((py::ssize_t)(G + 1));
+		py::array_t<int64_t> row_off((py::ssize_t)(G + 1));
+		py::array_t<uint32_t> vindices((py::ssize_t)total_vi);
+		py::array_t<int64_t> vi_off((py::ssize_t)(G + 1));
+		py::array_t<float> normals((py::ssize_t)(total_rows * 3));
+		const size_t n_uv = G ? R.submeshes[0].uvs.size() : 0;
+		const size_t n_col = G ? R.submeshes[0].colors.size() : 0;
+		std::vector<py::array_t<float>> uv_layers(n_uv), col_layers(n_col), alpha_layers(n_col);
+		for (size_t u = 0; u < n_uv; ++u) uv_layers[u] = py::array_t<float>((py::ssize_t)(total_rows * 2));
+		for (size_t c = 0; c < n_col; ++c) {
+			col_layers[c] = py::array_t<float>((py::ssize_t)(total_rows * 3));
+			alpha_layers[c] = py::array_t<float>((py::ssize_t)total_rows);
+		}
+		py::array_t<float> points;
+		if (!share_points)
+			points = py::array_t<float>((py::ssize_t)(total_rows * 3));
+
+		uint32_t *tri_ptr = triangles.mutable_data();
+		int64_t *tri_off_ptr = tri_off.mutable_data();
+		int64_t *row_off_ptr = row_off.mutable_data();
+		uint32_t *vi_ptr = vindices.mutable_data();
+		int64_t *vi_off_ptr = vi_off.mutable_data();
+		float *nrm_ptr = normals.mutable_data();
+		std::vector<float *> uv_ptrs(n_uv), col_ptrs(n_col), alpha_ptrs(n_col);
+		for (size_t u = 0; u < n_uv; ++u) uv_ptrs[u] = uv_layers[u].mutable_data();
+		for (size_t c = 0; c < n_col; ++c) {
+			col_ptrs[c] = col_layers[c].mutable_data();
+			alpha_ptrs[c] = alpha_layers[c].mutable_data();
+		}
+		float *pts_ptr = share_points ? nullptr : points.mutable_data();
+
+		int64_t tri_acc = 0, row_acc = 0, vi_acc = 0;
+		for (size_t g = 0; g < G; ++g) {
+			auto &sm = R.submeshes[g];
+			tri_off_ptr[g] = tri_acc;
+			row_off_ptr[g] = row_acc;
+			vi_off_ptr[g] = vi_acc;
+			std::memcpy(tri_ptr + tri_acc, sm.triangles.data(), sm.triangles.size() * sizeof(uint32_t));
+			tri_acc += (int64_t)sm.triangles.size();
+			std::memcpy(vi_ptr + vi_acc, sm.vertex_indices.data(), sm.vertex_indices.size() * sizeof(uint32_t));
+			vi_acc += (int64_t)sm.vertex_indices.size();
+			std::memcpy(nrm_ptr + row_acc * 3, sm.normals.owned.get(), sm.n_points * 3 * sizeof(float));
+			for (size_t u = 0; u < n_uv; ++u)
+				std::memcpy(uv_ptrs[u] + row_acc * 2, sm.uvs[u].owned.get(), sm.n_points * 2 * sizeof(float));
+			for (size_t c = 0; c < n_col; ++c) {
+				std::memcpy(col_ptrs[c] + row_acc * 3, sm.colors[c].owned.get(), sm.n_points * 3 * sizeof(float));
+				std::memcpy(alpha_ptrs[c] + row_acc, sm.alphas[c].owned.get(), sm.n_points * sizeof(float));
+			}
+			if (!share_points)
+				std::memcpy(pts_ptr + row_acc * 3, sm.points_owned.data(), sm.n_points * 3 * sizeof(float));
+			row_acc += (int64_t)sm.n_points;
+		}
+		tri_off_ptr[G] = tri_acc;
+		row_off_ptr[G] = row_acc;
+		vi_off_ptr[G] = vi_acc;
+
+		col["names"] = names;
+		col["mats"] = mats;
+		col["slots"] = slots;
+		col["triangles"] = triangles;
+		col["tri_offsets"] = tri_off;
+		col["row_offsets"] = row_off;
+		col["vertex_indices"] = vindices;
+		col["vi_offsets"] = vi_off;
+		col["normals"] = normals;
+		py::list uvs_l, cols_l, alphas_l;
+		for (auto &a : uv_layers) uvs_l.append(a);
+		for (auto &a : col_layers) cols_l.append(a);
+		for (auto &a : alpha_layers) alphas_l.append(a);
+		col["uvs"] = uvs_l;
+		col["colors"] = cols_l;
+		col["alphas"] = alphas_l;
+		col["points"] = share_points ? py::object(welded_arr) : py::object(points);
+		col["share_points"] = share_points;
+		if (G && R.submeshes[0].has_transform)
+			col["transformation"] = wrap_owned<float>(
+				ScalableVector<float>(R.submeshes[0].transform, R.submeshes[0].transform + 16), {4, 4});
+		else
+			col["transformation"] = py::none();
+		if (G && R.submeshes[0].has_creases) {
+			col["crease_pairs"] = wrap_owned<uint32_t>(std::move(R.submeshes[0].crease_pairs),
+				{(py::ssize_t)R.submeshes[0].crease_pairs.size()});
+			col["crease_weights"] = wrap_owned<float>(std::move(R.submeshes[0].crease_weights),
+				{(py::ssize_t)R.submeshes[0].crease_weights.size()});
+		} else {
+			col["crease_pairs"] = py::none();
+			col["crease_weights"] = py::none();
+		}
+		col["normals_pretransformed"] = G ? R.submeshes[0].normals_pretransformed : false;
+		return py::make_tuple(col, info);
+	}
+
 	py::list payloads;
 	for (auto &sm : R.submeshes) {
 		py::dict d;
@@ -1060,15 +1190,6 @@ py::tuple compute_submeshes_c(
 		d["slot"] = sm.slot;
 		payloads.append(d);
 	}
-
-	py::dict info;
-	info["duration"] = R.duration;
-	info["num_points"] = (py::ssize_t)R.num_points;
-	info["num_raw"] = (py::ssize_t)R.num_raw;
-	py::dict stages;
-	for (auto &s : R.timer.stages)
-		stages[s.first.c_str()] = s.second;
-	info["stages"] = stages;
 
 	return py::make_tuple(payloads, info);
 }

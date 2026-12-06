@@ -2201,8 +2201,144 @@ static void Scene_DefineMeshExt3(
 // covers only the insertions (the builds run lock-free; a submesh referencing
 // the points of an earlier payload of the same batch resolves it batch-locally,
 // without touching the scene cache). Meshes are inserted in list order.
-static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payloads) {
+// Parse the columnar form produced by compute_submeshes_c(columnar=True):
+// one flat buffer per attribute kind plus per-submesh offsets. Each submesh
+// becomes a ParsedExtMesh whose arrays are zero-copy views into the flat
+// buffers, avoiding a per-submesh pybind dict/casts round-trip.
+// Must be called with the GIL held (view construction refs the base arrays).
+static std::vector<ParsedExtMesh> parseColumnar(const py::dict &col) {
+	const py::list names = py::cast<py::list>(col["names"]);
+	const auto mats = py::cast<py::array_t<int32_t, py::array::c_style>>(col["mats"]);
+	const auto slots = py::cast<py::array_t<int32_t, py::array::c_style>>(col["slots"]);
+	const auto triangles = py::cast<py::array_t<uint32_t, py::array::c_style>>(col["triangles"]);
+	const auto tri_off = py::cast<py::array_t<int64_t, py::array::c_style>>(col["tri_offsets"]);
+	const auto row_off = py::cast<py::array_t<int64_t, py::array::c_style>>(col["row_offsets"]);
+	const auto vindices = py::cast<py::array_t<uint32_t, py::array::c_style>>(col["vertex_indices"]);
+	const auto vi_off = py::cast<py::array_t<int64_t, py::array::c_style>>(col["vi_offsets"]);
+	const auto normals = py::cast<py_float_array>(col["normals"]);
+	const py::object pointsObj = col["points"];
+	const bool sharePoints = py::cast<bool>(col["share_points"]);
+	const py::list uv_layers = py::cast<py::list>(col["uvs"]);
+	const py::list col_layers = py::cast<py::list>(col["colors"]);
+	const py::list alpha_layers = py::cast<py::list>(col["alphas"]);
+	const py::object transObj = col["transformation"];
+	const py::object creasePairs = col["crease_pairs"];
+	const py::object creaseWeights = col["crease_weights"];
+	const bool npt = py::cast<bool>(col["normals_pretransformed"]);
+	const int triAovIndex = col.contains("tri_aov_index") ? py::cast<int>(col["tri_aov_index"]) : -1;
+	std::optional<std::string> shapeName;
+	if (col.contains("shape_name") && !col["shape_name"].is_none())
+		shapeName = py::cast<std::string>(col["shape_name"]);
+
+	const size_t G = py::len(names);
+	const uint32_t *triData = triangles.data();
+	const int64_t *triOff = tri_off.data();
+	const int64_t *rowOff = row_off.data();
+	const uint32_t *viData = vindices.data();
+	const int64_t *viOff = vi_off.data();
+	const float *nrmData = normals.data();
+	const py_float_array pointsArr = py::cast<py_float_array>(pointsObj);
+	const float *ptsData = pointsArr.data();
+
+	std::vector<py_float_array> uvArr, colArr, alphaArr;
+	for (auto l : uv_layers) uvArr.push_back(py::cast<py_float_array>(l));
+	for (auto l : col_layers) colArr.push_back(py::cast<py_float_array>(l));
+	for (auto l : alpha_layers) alphaArr.push_back(py::cast<py_float_array>(l));
+
+	// Creases are shared by the whole batch and defined on the first submesh
+	// only (same as BlendLuxCore stripping them from the other payloads)
+	std::vector<u_int> upairs;
+	std::vector<float> weights;
+	if (!creasePairs.is_none()) {
+		std::vector<int> pairs;
+		GetArray<int>(creasePairs, pairs, 2);
+		if (!creaseWeights.is_none())
+			GetArray<float>(creaseWeights, weights);
+		if (weights.size() * 2 != pairs.size()) {
+			if (weights.empty() && !pairs.empty())
+				weights.assign(pairs.size() / 2, 10.f);  // default: infinite crease
+			else
+				throw std::runtime_error("Scene.DefineShapeExt: crease_pairs and crease_weights size mismatch");
+		}
+		upairs.assign(pairs.begin(), pairs.end());
+	}
+
+	auto mats_u = mats.unchecked<1>();
+	auto slots_u = slots.unchecked<1>();
+
 	std::vector<ParsedExtMesh> parsed;
+	parsed.reserve(G);
+	for (size_t g = 0; g < G; ++g) {
+		ParsedExtMesh a;
+		a.meshName = py::cast<std::string>(names[g]);
+		a.normals_pretransformed = npt;
+		a.tri_aov_index = triAovIndex;
+		a.tri_aov_value = (float)slots_u(g);
+		a.shapeName = shapeName;
+
+		const int64_t t0 = triOff[g], t1 = triOff[g + 1];
+		const int64_t r0 = rowOff[g], r1 = rowOff[g + 1];
+		const int64_t v0 = viOff[g], v1 = viOff[g + 1];
+		const py::ssize_t nRows = (py::ssize_t)(r1 - r0);
+
+		a.tri = py::array_t<triangle_underlying_type, py::array::c_style>(
+			{(py::ssize_t)((t1 - t0) / 3), (py::ssize_t)3},
+			{(py::ssize_t)(3 * sizeof(triangle_underlying_type)), (py::ssize_t)sizeof(triangle_underlying_type)},
+			triData + t0, triangles);
+		if (sharePoints) {
+			if (g == 0) {
+				a.pointsArr = pointsArr;
+			} else {
+				a.pointsIsName = true;
+				a.srcMeshName = py::cast<std::string>(names[0]);
+			}
+			a.hasVertexIndices = true;
+			a.vertexIndices = py::array_t<uint32_t, py::array::c_style>(
+				{(py::ssize_t)(v1 - v0)}, {(py::ssize_t)sizeof(uint32_t)}, viData + v0, vindices);
+		} else {
+			a.pointsArr = py_float_array(
+				{(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)},
+				ptsData + r0 * 3, pointsArr);
+		}
+		a.n = py_float_array(
+			{(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)},
+			nrmData + r0 * 3, normals);
+		// The meshes outlive this call and wrap the numpy memory zero-copy:
+		// keep the views (and through them the flat base arrays) alive with
+		// GIL-safe owners, exactly like parseExtMeshArgs does
+		a.triOwner = pyOwner(a.tri);
+		a.normalsOwner = pyOwner(a.n.value());
+		if (a.hasVertexIndices)
+			a.vertexIndicesOwner = pyOwner(a.vertexIndices);
+
+		std::vector<py_float_array> uvs, cols, alphas;
+		for (auto &arr : uvArr)
+			uvs.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)2}, {(py::ssize_t)(2 * sizeof(float)), (py::ssize_t)sizeof(float)}, arr.data() + r0 * 2, arr));
+		for (auto &arr : colArr)
+			cols.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)}, arr.data() + r0 * 3, arr));
+		for (auto &arr : alphaArr)
+			alphas.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)1}, {(py::ssize_t)sizeof(float), (py::ssize_t)sizeof(float)}, arr.data() + r0, arr));
+		a.uvs = propCopyExternal<luxrays::UV, 2>(uvs, "UVs", a.meshName);
+		a.cols = propCopyExternal<luxrays::Spectrum, 3>(cols, "colors", a.meshName);
+		a.alphas = propCopyExternal<float, 1>(alphas, "alphas", a.meshName);
+
+		if (!transObj.is_none())
+			a.luxtrans = luxrays::Transform(py::cast<py_float_array>(transObj).data());
+		if (g == 0) {
+			a.upairs = upairs;
+			a.weights = weights;
+		}
+		parsed.push_back(std::move(a));
+	}
+	return parsed;
+}
+
+static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::object &payloadsObj) {
+	std::vector<ParsedExtMesh> parsed;
+	if (py::isinstance<py::dict>(payloadsObj) && py::cast<py::dict>(payloadsObj).contains("columnar")) {
+		parsed = parseColumnar(py::cast<py::dict>(payloadsObj));
+	} else {
+	const py::list payloads = py::cast<py::list>(payloadsObj);
 	parsed.reserve(py::len(payloads));
 	for (py::handle h : payloads) {
 		py::dict d = py::cast<py::dict>(h);
@@ -2225,6 +2361,7 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::list &payl
 				: (d.contains("submesh_name") && !d["submesh_name"].is_none())
 					? std::optional<std::string>(py::cast<std::string>(d["submesh_name"]))
 					: std::nullopt));
+	}
 	}
 	{
 	py::gil_scoped_release release;
@@ -3052,14 +3189,16 @@ PYBIND11_MODULE(pyluxcore, m) {
   // Scene.DefineMeshExt. Releases the GIL during the computation.
   m.def("compute_submeshes_c", &compute_submeshes_c,
 	  "Compute submeshes (weld points, varying-data islands, (material,island) "
-	  "grouping, per-submesh varying data) in C++/TBB. Returns (payloads, info)",
+	  "grouping, per-submesh varying data) in C++/TBB. Returns (payloads, info); "
+	  "with columnar=True, returns a single flat columnar dict instead of a "
+	  "list of per-submesh dicts (accepted by Scene.DefineShapeExt)",
 	  py::arg("vertex_points"), py::arg("loop_vertices"), py::arg("loop_normals"),
 	  py::arg("triangle_loops"), py::arg("loop_triangle_materials"),
 	  py::arg("loop_uvs"), py::arg("color_attrs"), py::arg("color_domains"),
 	  py::arg("edge_verts") = py::none(), py::arg("edge_crease") = py::none(),
 	  py::arg("transform") = py::none(),
 	  py::arg("is_viewport_render"), py::arg("use_instancing"),
-	  py::arg("share_points"), py::arg("mesh_key"));
+	  py::arg("share_points"), py::arg("mesh_key"), py::arg("columnar") = false);
 
   m.def("Init", &LuxCore_Init);
   m.def("Init", &LuxCore_InitDefaultHandler);
