@@ -448,6 +448,21 @@ private:
 	// List the shapes of the scene (name, submesh count, and submesh names)
 	// to the log
 	void ListShapes();
+	// A parsed object definition, ready to be defined into the scene.
+	// ParseObjectDefinition() only READS the mesh/material caches (it never
+	// writes them), so it is safe to run in parallel; a pending instance or
+	// motion mesh is inserted into the mesh cache afterwards, serially, by
+	// DefineParsedObject().
+	struct PendingObject {
+		std::string objName;
+		Material *mat = nullptr;
+		std::string meshName;     // referenced mesh (plain .shape) or pending mesh name
+		ExtMeshUPtr pendingMesh;  // instance/motion mesh to define, if any
+		u_int objID = 0;
+		bool cameraInvisible = false;
+	};
+	PendingObject ParseObjectDefinition(const u_int defaultObjID, const std::string &objName, const luxrays::Properties &props);
+	SceneObjectUPtr DefineParsedObject(PendingObject &p, const luxrays::Properties &props);
 	SceneObjectUPtr CreateObject(const u_int defaultObjID, const std::string &objName, const luxrays::Properties &props);
 	LightSourceUPtr CreateLightSource(const std::string &lightName, const luxrays::Properties &props);
 
