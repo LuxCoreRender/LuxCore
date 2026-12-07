@@ -39,40 +39,59 @@ using namespace luxrays;
 NamedObjectVector::NamedObjectVector() {
 }
 
+// Caller must hold indexMtx (unique lock): merging mutates the index vectors.
 void NamedObjectVector::EnsureSorted(bool force) const {
-	// Merge the pending tail into the sorted prefix when it grows past a
-	// small constant threshold: the tail scan in lookups stays O(1024) and
-	// each merge is O(n) (sort the small tail + inplace_merge), so n inserts
-	// + n interleaved lookups cost O(n * 1024 + n^2/1024) — no quadratic
-	// blowup. force=true (FinalizeBulk) does one full parallel_sort instead.
-	if (nameSortedSize == nameIndex.size() && ptrSortedSize == ptrIndex.size())
-		return;
-	auto mergeName = [&] {
-		if (force) {
+	if (force) {
+		// Bulk finalization: one full parallel sort of each vector
+		if (nameIndex.size() > nameSortedSize) {
 			tbb::parallel_sort(nameIndex.begin(), nameIndex.end());
-		} else {
-			std::sort(nameIndex.begin() + nameSortedSize, nameIndex.end());
-			std::inplace_merge(nameIndex.begin(), nameIndex.begin() + nameSortedSize, nameIndex.end());
+			nameSortedSize = nameIndex.size();
+			pendingName.clear();
 		}
-		nameSortedSize = nameIndex.size();
-	};
-	if (force || nameIndex.size() - nameSortedSize > 1024)
-		mergeName();
-	auto mergePtr = [&] {
-		if (force) {
+		if (ptrIndex.size() > ptrSortedSize) {
 			tbb::parallel_sort(ptrIndex.begin(), ptrIndex.end());
-		} else {
-			std::sort(ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
-			std::inplace_merge(ptrIndex.begin(), ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
+			ptrSortedSize = ptrIndex.size();
+			pendingPtr.clear();
 		}
-		ptrSortedSize = ptrIndex.size();
-	};
-	if (force || ptrIndex.size() - ptrSortedSize > 1024)
-		mergePtr();
+	} else {
+		MergeIfNeededUnlocked();
+	}
 }
 
-const u_int *NamedObjectVector::FindName(const std::string &name) const {
-	EnsureSorted();
+void NamedObjectVector::MergeIfNeededUnlocked() const {
+	// Merge a pending tail into its sorted prefix once the tail reaches
+	// max(1024, sortedSize): the prefix then at least doubles, so the total
+	// merge cost over n appends is O(n) (geometric series) and lookups stay
+	// O(log n) (prefix binary search) + O(1) (pending map) — no quadratic
+	// behavior when appends and lookups interleave (e.g. during Scene.Parse).
+	if (nameIndex.size() - nameSortedSize >= std::max<size_t>(1024, nameSortedSize)) {
+		std::sort(nameIndex.begin() + nameSortedSize, nameIndex.end());
+		std::inplace_merge(nameIndex.begin(), nameIndex.begin() + nameSortedSize, nameIndex.end());
+		nameSortedSize = nameIndex.size();
+		pendingName.clear();
+	}
+	if (ptrIndex.size() - ptrSortedSize >= std::max<size_t>(1024, ptrSortedSize)) {
+		std::sort(ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
+		std::inplace_merge(ptrIndex.begin(), ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
+		ptrSortedSize = ptrIndex.size();
+		pendingPtr.clear();
+	}
+}
+
+void NamedObjectVector::RebuildPendingUnlocked() const {
+	pendingName.clear();
+	pendingPtr.clear();
+	pendingName.reserve(nameIndex.size());
+	pendingPtr.reserve(ptrIndex.size());
+	for (const auto &e : nameIndex)
+		pendingName.emplace(e.first, e.second);
+	for (const auto &e : ptrIndex)
+		pendingPtr.emplace(e.first, e.second);
+}
+
+// No locking inside: the public FindName/FindPtr wrap these in a shared lock;
+// writers call them with the unique lock already held.
+const u_int *NamedObjectVector::FindNameUnlocked(const std::string &name) const {
 	const uint64_t h = HashName(name);
 	// binary search in the sorted prefix
 	auto lo = std::lower_bound(nameIndex.begin(), nameIndex.begin() + nameSortedSize, h,
@@ -82,41 +101,57 @@ const u_int *NamedObjectVector::FindName(const std::string &name) const {
 	for (auto it = lo; it != hi; ++it)
 		if (objs[it->second]->GetName() == name)
 			return &it->second;
-	// linear scan of the pending tail
-	for (size_t i = nameSortedSize; i < nameIndex.size(); ++i)
-		if (nameIndex[i].first == h && objs[nameIndex[i].second]->GetName() == name)
-			return &nameIndex[i].second;
+	// O(1) lookup in the pending map (the stored hash is verified against
+	// the actual name, so 64-bit hash collisions are detected)
+	auto pit = pendingName.find(h);
+	if (pit != pendingName.end() && objs[pit->second]->GetName() == name)
+		return &pit->second;
+	// Fallback: linear scan of the tail entries not covered by the pending
+	// map (bulk appends via DefineObjNew don't populate it). Skipped entirely
+	// when the map covers the whole tail (single-define path).
+	if (pendingName.size() != nameIndex.size() - nameSortedSize)
+		for (size_t i = nameSortedSize; i < nameIndex.size(); ++i)
+			if (nameIndex[i].first == h && objs[nameIndex[i].second]->GetName() == name)
+				return &nameIndex[i].second;
 	return nullptr;
 }
 
-const u_int *NamedObjectVector::FindPtr(const NamedObject *ptr) const {
-	EnsureSorted();
+const u_int *NamedObjectVector::FindPtrUnlocked(const NamedObject *ptr) const {
 	auto it = std::lower_bound(ptrIndex.begin(), ptrIndex.begin() + ptrSortedSize, ptr,
 		[](const auto &p, const NamedObject *v) { return p.first < v; });
 	if (it != ptrIndex.begin() + ptrSortedSize && it->first == ptr)
 		return &it->second;
-	for (size_t i = ptrSortedSize; i < ptrIndex.size(); ++i)
-		if (ptrIndex[i].first == ptr)
-			return &ptrIndex[i].second;
+	auto pit = pendingPtr.find(ptr);
+	if (pit != pendingPtr.end())
+		return &pit->second;
+	if (pendingPtr.size() != ptrIndex.size() - ptrSortedSize)
+		for (size_t i = ptrSortedSize; i < ptrIndex.size(); ++i)
+			if (ptrIndex[i].first == ptr)
+				return &ptrIndex[i].second;
 	return nullptr;
 }
 
-// Erase the ptrIndex entry for ptr (sorted prefix via binary search, pending
-// tail via linear scan). Returns true if found.
-static bool ErasePtrEntry(std::vector<std::pair<const NamedObject *, u_int>> &vec,
-		size_t sortedSize, const NamedObject *ptr) {
-	auto mid = vec.begin() + sortedSize;
-	auto it = std::lower_bound(vec.begin(), mid, ptr,
-		[](const auto &p, const NamedObject *v) { return p.first < v; });
-	if (it != mid && it->first == ptr) {
-		vec.erase(it);
+// Caller must hold indexMtx (unique lock).
+bool NamedObjectVector::ErasePtrEntryUnlocked(const NamedObject *ptr) {
+	// pending tail first: O(1) via the map, then erase the vector tail entry
+	auto pit = pendingPtr.find(ptr);
+	if (pit != pendingPtr.end()) {
+		for (size_t i = ptrSortedSize; i < ptrIndex.size(); ++i)
+			if (ptrIndex[i].first == ptr) {
+				ptrIndex.erase(ptrIndex.begin() + i);
+				break;
+			}
+		pendingPtr.erase(pit);
 		return true;
 	}
-	for (size_t i = sortedSize; i < vec.size(); ++i)
-		if (vec[i].first == ptr) {
-			vec.erase(vec.begin() + i);
-			return true;
-		}
+	// sorted prefix: binary search + erase
+	auto mid = ptrIndex.begin() + ptrSortedSize;
+	auto it = std::lower_bound(ptrIndex.begin(), mid, ptr,
+		[](const auto &p, const NamedObject *v) { return p.first < v; });
+	if (it != mid && it->first == ptr) {
+		ptrIndex.erase(it);
+		return true;
+	}
 	return false;
 }
 
@@ -125,10 +160,11 @@ static bool ErasePtrEntry(std::vector<std::pair<const NamedObject *, u_int>> &ve
 template<>
 std::tuple< NamedObject&, std::unique_ptr<NamedObject> >
 NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
+	std::unique_lock lock(indexMtx);
 
 	const std::string name = obj->GetName();
 
-	if (const u_int *existing = FindName(name)) {
+	if (const u_int *existing = FindNameUnlocked(name)) {
 		// The object already exists in the container
 
 		// Update name/object definition
@@ -142,15 +178,17 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 		// Update index structures (name mapping is unchanged, only the
 		// object pointer at this index changed). Replacement is rare, so an
 		// erase + append is fine.
-		ErasePtrEntry(ptrIndex, ptrSortedSize, oldPtr);
+		ErasePtrEntryUnlocked(oldPtr);
 		ptrIndex.emplace_back(&newObjRef, index);
+		pendingPtr.emplace(&newObjRef, index);
 
 		// Return
 		return std::make_tuple(std::ref(newObjRef), std::move(obj));
 
 	} else {
-		// The object does not already exist in the container: O(1) append;
-		// the index vectors are merged/sorted lazily by EnsureSorted()
+		// The object does not already exist in the container: O(1) append to
+		// the vectors + pending maps; the tail is merged lazily by
+		// MergeIfNeededUnlocked() (geometric threshold, O(n) total merge cost)
 		const u_int index = objs.size();
 		const uint64_t h = HashName(name);
 		objs.push_back(std::move(obj));  // warning: obj is no more valid (moved...)
@@ -159,6 +197,9 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 
 		nameIndex.emplace_back(h, index);
 		ptrIndex.emplace_back(&newObjRef, index);
+		pendingName.emplace(h, index);
+		pendingPtr.emplace(&newObjRef, index);
+		MergeIfNeededUnlocked();
 
 		return std::make_tuple(std::ref(newObjRef), std::move(std::unique_ptr<NamedObject>()));
 	}
@@ -166,8 +207,13 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 
 u_int NamedObjectVector::DefineObjNew(const std::string &name, NamedObjectUPtr &&obj) {
 	// Bulk-duplication insert: the caller guarantees the name is new and has
-	// Reserve()d the container, so skip the duplicate check and just append
-	// (hash, index) pairs; the vectors are merged by EnsureSorted()/FinalizeBulk()
+	// Reserve()d the container, and finalizes with FinalizeBulk() before any
+	// by-name lookup, so this is a pure O(1) vector append — no duplicate
+	// check, no pending-map insert, no merge (a lookup during the batch would
+	// still find the entry: FindNameUnlocked falls back to a tail scan when
+	// the pending map doesn't cover the whole tail, and it takes the shared
+	// lock so it can never observe a half-appended state).
+	std::unique_lock lock(indexMtx);
 	const u_int index = (u_int)objs.size();
 	// Hash BEFORE moving obj: the caller may pass obj->GetName() as `name`,
 	// which dangles once obj is moved
@@ -216,6 +262,7 @@ u_int NamedObjectVector::GetIndex(NamedObjectConstRef o) const {
 }
 
 const string &NamedObjectVector::GetName(const u_int index) const {
+	std::shared_lock lock(indexMtx);
 	if (index >= objs.size())
 		throw UndefinedNamedObjectError(
 			"Reference to an undefined NamedObject index: " + luxrays::ToString(index)
@@ -231,6 +278,7 @@ const string &NamedObjectVector::GetName(NamedObjectConstRef o) const {
 }
 
 u_int NamedObjectVector::GetSize()const {
+	std::shared_lock lock(indexMtx);
 	return static_cast<u_int>(objs.size());
 }
 
@@ -244,24 +292,37 @@ u_int NamedObjectVector::GetSize()const {
 
 template<>
 NamedObjectUPtr NamedObjectVector::DeleteObj<NamedObject>(const string &name) {
+	std::unique_lock lock(indexMtx);
 	// We swap remove target and last object, and pop back
 	if (objs.empty()) throw("Trying to delete an object in an empty container");
 
 	// Record index
-	auto removeObjIndex = GetIndex(name);
+	auto removeObjIndex = *FindNameUnlocked(name);
 	auto lastObjIndex = objs.size() - 1;
 
 	NamedObject *removedPtr = objs[removeObjIndex].get();
 
-	// Erase the removed object's entries. Deletion is rare, so plain linear
-	// scans are fine; afterwards force a lazy re-sort (sorted sizes to 0)
+	// Erase the removed object's name/ptr entries (prefix via binary search,
+	// pending tail via the pending maps). Deletion is rare, so afterwards we
+	// reset the sorted sizes to 0 and rebuild the pending maps from scratch
 	// to avoid any prefix-boundary bookkeeping bugs.
-	for (size_t i = 0; i < nameIndex.size(); ++i)
-		if (nameIndex[i].second == removeObjIndex) {
-			nameIndex.erase(nameIndex.begin() + i);
-			break;
+	const uint64_t h = HashName(name);
+	{
+		auto mid = nameIndex.begin() + nameSortedSize;
+		auto it = std::lower_bound(nameIndex.begin(), mid, h,
+			[](const auto &p, uint64_t v) { return p.first < v; });
+		if (it != mid && it->first == h && it->second == removeObjIndex)
+			nameIndex.erase(it);
+		else {
+			for (size_t i = nameSortedSize; i < nameIndex.size(); ++i)
+				if (nameIndex[i].first == h && nameIndex[i].second == removeObjIndex) {
+					nameIndex.erase(nameIndex.begin() + i);
+					break;
+				}
+			pendingName.erase(h);
 		}
-	ErasePtrEntry(ptrIndex, ptrIndex.size(), removedPtr);  // whole vector
+	}
+	ErasePtrEntryUnlocked(removedPtr);
 
 	if (lastObjIndex != removeObjIndex)
 	{
@@ -281,6 +342,7 @@ NamedObjectUPtr NamedObjectVector::DeleteObj<NamedObject>(const string &name) {
 	objs.pop_back();
 	nameSortedSize = 0;
 	ptrSortedSize = 0;
+	RebuildPendingUnlocked();
 	return std::move(ret);
 }
 
@@ -317,6 +379,7 @@ template<class VecType> void PrintVec(const VecType &vec, ostream &os) {
 }
 
 string NamedObjectVector::ToString() const {
+	std::shared_lock lock(indexMtx);
 	stringstream ss;
 
 	ss << "NamedObjectVector[\n";
