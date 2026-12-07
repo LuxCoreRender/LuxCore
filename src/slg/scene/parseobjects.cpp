@@ -455,7 +455,7 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 	// Phase A: build all per-instance names, instance meshes and scene objects
 	// in parallel. This is pure per-instance work (no shared state): the
 	// caches are only mutated in phase B below.
-	std::vector<std::string> dstNames(count);
+	std::vector<std::string> dstNames(count), instNames(count);
 	std::vector<ExtInstanceTriangleMeshUPtr> instMeshes(count);
 	std::vector<SceneObjectUPtr> dstObjs(count);
 	tbb::parallel_for(tbb::blocked_range<u_int>(0, count),
@@ -484,6 +484,7 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 				dstObj->SetName(dstObjName);
 
 				dstNames[i] = std::move(dstObjName);
+				instNames[i] = std::move(instanceShapeName);
 				instMeshes[i] = std::move(iMesh);
 				dstObjs[i] = std::move(dstObj);
 			}
@@ -495,11 +496,8 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 	{
 		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 		for (u_int i = 0; i < count; ++i) {
-			// Instance meshes are only referenced by pointer from their
-			// SceneObject (nothing resolves them by name), so skip the
-			// name map insert; the name stays on the mesh itself
-			const u_int meshIndex = extMeshCache.DefineExtMeshNewNoName(
-				std::move(instMeshes[i]));
+			const u_int meshIndex = extMeshCache.DefineExtMeshNew(
+				std::move(instNames[i]), std::move(instMeshes[i]));
 			const u_int objIndex = objDefs.DefineSceneObjectNew(
 				std::move(dstNames[i]), extMeshCache.GetExtMesh(meshIndex).GetName(),
 				std::move(dstObjs[i]));
