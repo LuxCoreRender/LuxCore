@@ -82,6 +82,17 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 	}
 }
 
+u_int NamedObjectVector::DefineObjNew(std::string &&name, NamedObjectUPtr &&obj) {
+	// Bulk-duplication insert: the caller guarantees the name is new and has
+	// Reserve()d the container, so skip the duplicate-check find() and move
+	// the name into the map instead of copying it twice
+	const u_int index = (u_int)objs.size();
+	objs.push_back(std::move(obj));
+	name2index.emplace(std::move(name), index);
+	ptr2index.emplace(objs.back().get(), index);
+	return index;
+}
+
 
 bool NamedObjectVector::IsObjDefined(const string &name) const {
 	return (name2index.find(name) != name2index.end());

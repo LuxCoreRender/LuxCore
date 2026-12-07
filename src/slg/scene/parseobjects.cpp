@@ -450,43 +450,68 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 	const u_int srcObjID = srcObj.GetID();
 	auto& srcMat = srcObj.GetMaterial();
 	const bool isLightSource = srcMat.IsLightSource();
+	const bool camInvisible = srcObj.IsCameraInvisible();
 
-	for (u_int i = 0; i < count; ++i) {
-		// I have to transpose the matrix
-		const float *transMat = transMats + 16 * i;
-		const Matrix4x4 mat(
-				transMat[0], transMat[4], transMat[8], transMat[12],
-				transMat[1], transMat[5], transMat[9], transMat[13],
-				transMat[2], transMat[6], transMat[10], transMat[14],
-				transMat[3], transMat[7], transMat[11], transMat[15]);
-		const Transform trans(mat);
+	// Phase A: build all per-instance names, instance meshes and scene objects
+	// in parallel. This is pure per-instance work (no shared state): the
+	// caches are only mutated in phase B below.
+	std::vector<std::string> dstNames(count), instNames(count);
+	std::vector<ExtInstanceTriangleMeshUPtr> instMeshes(count);
+	std::vector<SceneObjectUPtr> dstObjs(count);
+	tbb::parallel_for(tbb::blocked_range<u_int>(0, count),
+		[&](const tbb::blocked_range<u_int> &r) {
+			for (u_int i = r.begin(); i < r.end(); ++i) {
+				// I have to transpose the matrix
+				const float *transMat = transMats + 16 * i;
+				const Matrix4x4 mat(
+						transMat[0], transMat[4], transMat[8], transMat[12],
+						transMat[1], transMat[5], transMat[9], transMat[13],
+						transMat[2], transMat[6], transMat[10], transMat[14],
+						transMat[3], transMat[7], transMat[11], transMat[15]);
+				const Transform trans(mat);
 
-		const u_int objID = objectIDs ? objectIDs[i] : 0xffffffff;
+				const u_int objID = objectIDs ? objectIDs[i] : 0xffffffff;
 
-		const string dstObjName = dstObjNamePrefix + ToString(i);
-		const string instanceShapeName = "InstanceMesh-" + dstObjName;
+				std::string dstObjName = dstObjNamePrefix + ToString(i);
+				std::string instanceShapeName = "InstanceMesh-" + dstObjName;
 
-		// Create the instance mesh; DefineMesh returns a reference to it,
-		// use it directly instead of looking the name up in the cache again
-		auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(baseMesh, trans);
-		iMesh->SetName(instanceShapeName);
-		auto [newMesh, oldMeshPtr] = DefineMesh(std::move(iMesh));
+				auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(baseMesh, trans);
+				iMesh->SetName(instanceShapeName);
+				auto dstObj = std::make_unique<SceneObject>(
+					*iMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
+					camInvisible
+				);
+				dstObj->SetName(dstObjName);
 
-		auto dstObj = std::make_unique<SceneObject>(
-			newMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
-			srcObj.IsCameraInvisible()
-		);
-		dstObj->SetName(dstObjName);
-		auto [dstObjRef, oldObjPtr] = objDefs.DefineSceneObject(std::move(dstObj));
+				dstNames[i] = std::move(dstObjName);
+				instNames[i] = std::move(instanceShapeName);
+				instMeshes[i] = std::move(iMesh);
+				dstObjs[i] = std::move(dstObj);
+			}
+		});
 
-		// Check if it is a light source
-		if (isLightSource) {
-			SDL_LOG(
-				"The " << dstObjName << " object is a light sources with "
-				<< dstObjRef.GetExtMesh().GetTotalTriangleCount() << " triangles"
-			);
+	// Phase B: serial bulk insert under one lock. The caches were pre-reserved
+	// by ReserveDuplication and the names are unique by construction, so the
+	// batch inserts move the names and skip the duplicate-check lookup.
+	{
+		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
+		for (u_int i = 0; i < count; ++i) {
+			const u_int meshIndex = extMeshCache.DefineExtMeshNew(
+				std::move(instNames[i]), std::move(instMeshes[i]));
+			const u_int objIndex = objDefs.DefineSceneObjectNew(
+				std::move(dstNames[i]), extMeshCache.GetExtMesh(meshIndex).GetName(),
+				std::move(dstObjs[i]));
 
-			objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
+			// Check if it is a light source
+			if (isLightSource) {
+				SceneObject &dstObjRef = objDefs.GetSceneObject(objIndex);
+				SDL_LOG(
+					"The " << dstObjRef.GetName() << " object is a light sources with "
+					<< dstObjRef.GetExtMesh().GetTotalTriangleCount() << " triangles"
+				);
+
+				objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
+			}
 		}
 	}
 

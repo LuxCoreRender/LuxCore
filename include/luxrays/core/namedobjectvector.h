@@ -75,6 +75,12 @@ public:
 		return std::make_tuple(std::ref(newDerivedRef), std::move(oldDerivedPtr));
 	}
 
+	/// Batch-insert variant of DefineObj for bulk duplication: no duplicate
+	/// check (the caller guarantees the name is new), the name is moved into
+	/// the name map instead of being copied twice. The caller must Reserve()
+	/// beforehand. Returns the index of the inserted object.
+	u_int DefineObjNew(std::string &&name, NamedObjectUPtr &&obj);
+
 	/// Delete a named object from the container.
 	///
 	/// Please note that the name object is just removed, not
