@@ -348,6 +348,28 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(ExtTriangleMeshUPtr&& mesh)
 	return std::make_tuple(std::ref(newDerivedRef), std::move(oldDerivedPtr));
 }
 
+void Scene::DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes) {
+	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
+
+	// Reserve up front so the inserts below don't rehash the index maps while
+	// growing to hundreds of thousands of entries
+	extMeshCache.Reserve(extMeshCache.GetSize() + meshes.size());
+	for (auto &mesh : meshes) {
+		if (extMeshCache.IsExtMeshDefined(mesh->GetName())) {
+			// Redefinition: full single-mesh path (the recursive lock is a
+			// no-op on this thread); it also handles cache invalidation
+			std::ignore = DefineMesh(std::move(mesh));
+			continue;
+		}
+		// New mesh: cache insert + shape registration, as in DefineMesh
+		auto [newMeshRef, oldMeshPtr] = extMeshCache.DefineExtMesh(std::move(mesh));
+		(void)oldMeshPtr;  // null: the name was not defined above
+		if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&newMeshRef))
+			RegisterMeshShape(*triMesh);
+	}
+	editActions.AddAction(GEOMETRY_EDIT);
+}
+
 Scene::ReturnType<ExtInstanceTriangleMesh>
 Scene::DefineMesh(ExtInstanceTriangleMeshUPtr&& mesh) {
 	ExtMeshUPtr extmesh = std::move(mesh);

@@ -151,6 +151,12 @@ public:
 
 	ReturnType<ExtMotionTriangleMesh> DefineMesh(ExtMotionTriangleMeshUPtr&& mesh);
 
+	// Batch version of DefineMesh(ExtTriangleMeshUPtr&&) for bulk definition
+	// (e.g. Scene.DefineShapeExt): one lock, one cache Reserve, one edit flag
+	// for the whole batch instead of one per mesh. Redefinition of an
+	// already-defined name falls back to the full single-mesh path.
+	void DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes);
+
 	// Serializes mesh definition/AOV mutations (DefineMesh*, SetMesh*AOV,
 	// DeleteUnreferencedMeshes) so that pyluxcore can call them concurrently
 	// from worker threads (the pyluxcore bindings release the GIL around the
