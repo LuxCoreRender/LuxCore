@@ -44,6 +44,13 @@ public:
 
 	// This method can be safely called only from Scene::DefineMesh()
 	std::tuple<ExtMesh&, ExtMeshUPtr> DefineExtMesh(ExtMeshUPtr&& mesh);
+
+	// Batch-insert variant for bulk duplication: name must be new (caller
+	// guarantees it and has Reserve()d), name is moved, no duplicate check.
+	// Returns the index of the inserted mesh.
+	u_int DefineExtMeshNew(std::string &&name, ExtMeshUPtr &&mesh) {
+		return meshes.DefineObjNew(std::move(name), std::move(mesh));
+	}
 	void SetMeshVertexAOV(const std::string &meshName,
 		const unsigned int index, std::span<float> data);
 	void SetMeshTriangleAOV(const std::string &meshName,
