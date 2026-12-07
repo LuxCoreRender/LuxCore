@@ -55,6 +55,8 @@
 #include "slg/utils/group_by_equivalence.h"
 #include "luxcore/pyluxcore/pyluxcoreutils.h"
 #include "oneapi/tbb/parallel_sort.h"
+#include "oneapi/tbb/parallel_for.h"
+#include "oneapi/tbb/blocked_range.h"
 #include <utility>
 
 using namespace luxcore;
@@ -2340,13 +2342,12 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	py::gil_scoped_release release;
 	// Build all meshes first, WITHOUT the mesh-def lock: the build only copies
 	// buffers and constructs mesh objects (the expensive part), and the only
-	// scene access is the shared-points lookup, resolved batch-locally when
-	// the source is an earlier payload of the same batch (BlendLuxCore only
-	// shares points between submeshes of one object, i.e. within one batch).
-	std::vector<luxrays::ShapeUPtr> built;
-	built.reserve(parsed.size());
-	std::unordered_map<std::string, luxrays::ExtTriangleMesh *> builtByName;
-	builtByName.reserve(parsed.size() * 2);
+	// scene access is the shared-points lookup. In the columnar path the
+	// canonical buffer is resolved below and every vertex_indices payload
+	// gathers from it, so no batch-local name map is needed (batchLocal =
+	// nullptr; cross-batch points-by-name sources still resolve through the
+	// locked scene-cache lookup inside buildExtMesh).
+	std::vector<luxrays::ShapeUPtr> built(parsed.size());
 	// Canonical (shape) point buffer, built once from the first payload that
 	// carries a points array; every submesh with vertex_indices gathers its
 	// own points from it
@@ -2395,13 +2396,14 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 			break;
 		}
 	}
-	for (auto &a : parsed) {
-		auto newShape = buildExtMesh(scene, a, &builtByName, canonicalPtr);
-		auto shapeName = a.shapeName ? *a.shapeName : a.meshName;
-
-		builtByName.emplace(shapeName, &newShape->GetSubmeshes()[0].get());
-		built.push_back(std::move(newShape));
-	}
+	// The per-submesh builds are independent (each touches only its own
+	// payload), so run them in parallel; built[i] indexed writes are
+	// thread-safe. Exceptions propagate to the calling thread.
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, parsed.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i)
+				built[i] = buildExtMesh(scene, parsed[i], nullptr, canonicalPtr);
+		});
 	// One lock for the insertions only: per mesh it is just a cache map
 	// insert + vector push + edit flag (O(1)), so the lock hold time is
 	// negligible and the buffer copies above run lock-free, in parallel
@@ -2410,6 +2412,11 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	// re-locking is a no-op on this thread.
 	{
 		std::lock_guard<std::recursive_mutex> batchLock(scene->GetSlgScene().MeshDefMutex());
+		// Reserve the mesh cache up front so the per-submesh DefineMesh
+		// inserts below don't rehash the index maps while growing to
+		// hundreds of thousands of entries
+		auto &extMeshes = scene->GetSlgScene().GetExtMeshes();
+		extMeshes.Reserve(extMeshes.GetSize() + built.size());
 		// Define all the shapes first, install the canonical buffer on the
 		// group shape, and only then register the meshes: RegisterMeshShape
 		// checks every vertex-map index against the shape's buffer
