@@ -46,9 +46,9 @@ public:
 	// guarantees it and has Reserve()d), it is moved, no duplicate check.
 	// meshName is only used for the meshToSceneObjects index.
 	// Returns the index of the inserted object.
-	u_int DefineSceneObjectNew(std::string &&objName, const std::string &meshName, SceneObjectUPtr &&m) {
+	u_int DefineSceneObjectNew(const std::string &objName, const std::string &meshName, SceneObjectUPtr &&m) {
 		meshToSceneObjects.insert(std::make_pair(meshName, objName));
-		return objs.DefineObjNew(std::move(objName), std::move(m));
+		return objs.DefineObjNew(objName, std::move(m));
 	}
 	void DefineIntersectableLights(LightSourceDefinitions &lightDefs, MaterialConstRef newMat) const;
 	void DefineIntersectableLights(LightSourceDefinitions &lightDefs, SceneObjectConstRef obj) const;
@@ -77,6 +77,11 @@ public:
 	}
 	void Reserve(const size_t n) {
 		objs.Reserve(n);
+	}
+
+	// Sort the index vectors once after a bulk run of DefineSceneObjectNew
+	void FinalizeBulk() {
+		objs.FinalizeBulk();
 	}
 	auto GetSceneObjectNames() const {
 		return objs.GetNames();

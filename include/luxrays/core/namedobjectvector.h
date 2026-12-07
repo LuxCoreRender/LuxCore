@@ -24,8 +24,7 @@
 #include <vector>
 #include <ostream>
 #include <ranges>
-
-#include <tsl/robin_map.h>
+#include <cstdint>
 
 #include "luxrays/luxrays.h"
 #include "luxrays/usings.h"
@@ -76,10 +75,11 @@ public:
 	}
 
 	/// Batch-insert variant of DefineObj for bulk duplication: no duplicate
-	/// check (the caller guarantees the name is new), the name is moved into
-	/// the name map instead of being copied twice. The caller must Reserve()
-	/// beforehand. Returns the index of the inserted object.
-	u_int DefineObjNew(std::string &&name, NamedObjectUPtr &&obj);
+	/// check (the caller guarantees the name is new); appends (hash, index)
+	/// pairs to the index vectors, which are sorted once by FinalizeBulk().
+	/// The caller must Reserve() beforehand. Returns the index of the
+	/// inserted object.
+	u_int DefineObjNew(const std::string &name, NamedObjectUPtr &&obj);
 
 	/// Delete a named object from the container.
 	///
@@ -112,22 +112,27 @@ public:
 
 	u_int GetSize()const;
 
-	/// Reserve space for n objects (object vector + both index maps), so that
-	/// bulk insertions (e.g. object duplication batches) don't rehash while
-	/// growing to millions of entries. No-op when n is not above the
-	/// previously reserved capacity (tsl::robin_map::reserve() rehashes
-	/// unconditionally, so calling it on every batch would be quadratic)
+	/// Reserve space for n objects (object vector + both index vectors), so
+	/// that bulk insertions (e.g. object duplication batches) don't reallocate
+	/// while growing to millions of entries. No-op when n is not above the
+	/// previously reserved capacity (repeated small increments would be
+	/// quadratic through reallocation)
 	void Reserve(const size_t n) {
-		// Round up with headroom: tsl::robin_map::reserve() rehashes
-		// unconditionally, so repeated small increments would be quadratic
+		// Round up with headroom
 		const size_t target = (n * 5) / 4 + 16;
 		if (target <= reservedCapacity)
 			return;
 		reservedCapacity = target;
 		objs.reserve(target);
-		name2index.reserve(target);
-		ptr2index.reserve(target);
+		nameIndex.reserve(target);
+		ptrIndex.reserve(target);
 	}
+
+	/// Fully sort the index vectors after a bulk run of DefineObjNew appends.
+	/// Called once per batch by the bulk-insert callers; lookups also call
+	/// EnsureSorted() lazily (threshold-based merge), so this is just an
+	/// optimization to sort once in parallel instead of on first lookup.
+	void FinalizeBulk() const { EnsureSorted(true); }
 
 	auto ViewNames() const {
 		// Returns a view of references to the object names
@@ -160,13 +165,35 @@ private:
 	// Please do not modify
 	std::vector<NamedObjectUPtr> objs;
 
-	// Flat hash maps replacing the former boost::bimaps: one hash per
-	// lookup/insert instead of multi_index node machinery (this container
-	// can hold millions of entries when duplicating object instances)
-	tsl::robin_map<std::string, u_int> name2index;
-	tsl::robin_map<const NamedObject *, u_int> ptr2index;
+	// Index structures as sorted vectors of (key, index), replacing the
+	// former boost::bimaps and then the robin_maps: bulk insertions append
+	// (key, index) pairs and sort once (tbb::parallel_sort), lookups binary-
+	// search. The name string stays owned by the object itself; the name
+	// index stores only its 64-bit hash (collisions verified against
+	// objs[index]->GetName()). 8 bytes per entry, no per-node allocation,
+	// no rehash — this container can hold millions of entries when
+	// duplicating object instances.
+	// Index vectors: [0, sortedSize) is kept sorted (by hash / by pointer),
+	// the tail [sortedSize, end) holds pending appends. Inserts are O(1)
+	// appends; EnsureSorted() merges the tail once it grows past a threshold
+	// (amortized O(log n) per insert, like dynamic-array growth), so bulk
+	// batches pay one parallel_sort and single inserts stay cheap.
+	mutable std::vector<std::pair<uint64_t, u_int>> nameIndex;
+	mutable std::vector<std::pair<const NamedObject *, u_int>> ptrIndex;
+	mutable size_t nameSortedSize = 0;
+	mutable size_t ptrSortedSize = 0;
 	size_t reservedCapacity = 0;
 
+	static uint64_t HashName(const std::string &name) {
+		return std::hash<std::string>{}(name);
+	}
+	// Merge the pending tails into the sorted prefixes when they grow past a
+	// threshold (amortized O(log n) per insert)
+	void EnsureSorted(bool force = false) const;
+	// Lookup helpers: binary search in the sorted prefix + linear scan of the
+	// pending tail
+	const u_int *FindName(const std::string &name) const;
+	const u_int *FindPtr(const NamedObject *ptr) const;
 
 };
 

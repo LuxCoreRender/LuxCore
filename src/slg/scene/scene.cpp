@@ -351,22 +351,36 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(ExtTriangleMeshUPtr&& mesh)
 void Scene::DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 
-	// Reserve up front so the inserts below don't rehash the index maps while
-	// growing to hundreds of thousands of entries
+	// Reserve up front so the inserts below don't reallocate while growing
+	// to hundreds of thousands of entries
 	extMeshCache.Reserve(extMeshCache.GetSize() + meshes.size());
+	// Sort once so the defined-checks below are binary searches; then split
+	// redefinitions (rare) from fresh meshes
+	extMeshCache.FinalizeBulk();
+	std::vector<ExtTriangleMeshUPtr> redefined;
+	std::vector<ExtTriangleMeshUPtr> fresh;
+	fresh.reserve(meshes.size());
 	for (auto &mesh : meshes) {
-		if (extMeshCache.IsExtMeshDefined(mesh->GetName())) {
-			// Redefinition: full single-mesh path (the recursive lock is a
-			// no-op on this thread); it also handles cache invalidation
-			std::ignore = DefineMesh(std::move(mesh));
-			continue;
-		}
-		// New mesh: cache insert + shape registration, as in DefineMesh
-		auto [newMeshRef, oldMeshPtr] = extMeshCache.DefineExtMesh(std::move(mesh));
-		(void)oldMeshPtr;  // null: the name was not defined above
-		if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&newMeshRef))
+		if (extMeshCache.IsExtMeshDefined(mesh->GetName()))
+			redefined.push_back(std::move(mesh));
+		else
+			fresh.push_back(std::move(mesh));
+	}
+	// Fresh meshes: bulk append of (hash, index) pairs + shape registration;
+	// the index vectors are sorted once at the end. No name lookups happen
+	// during the append loop (only index-based access), so the dirty flag
+	// doesn't trigger re-sorts.
+	for (auto &mesh : fresh) {
+		const std::string meshName = mesh->GetName();  // copy: mesh is moved below
+		const u_int index = extMeshCache.DefineExtMeshNew(meshName, std::move(mesh));
+		if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&extMeshCache.GetExtMesh(index)))
 			RegisterMeshShape(*triMesh);
 	}
+	extMeshCache.FinalizeBulk();
+	// Redefinitions: full single-mesh path (the recursive lock is a no-op on
+	// this thread); it also handles cache invalidation
+	for (auto &mesh : redefined)
+		std::ignore = DefineMesh(std::move(mesh));
 	editActions.AddAction(GEOMETRY_EDIT);
 }
 
