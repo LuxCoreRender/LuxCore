@@ -247,6 +247,22 @@ public:
 	// of several)
 	void DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
 			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Variant taking the source object and base mesh already resolved (by
+	// the caller, before any appends): avoids a by-name cache lookup per
+	// source while the index vectors' pending tails are growing
+	void DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
+			const std::string &dstObjNamePrefix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Batch-over-sources variant: resolves ALL source objects and their base
+	// meshes up front — while the cache index tails are still empty, so the
+	// lookups are pure binary searches instead of triggering an O(n) merge of
+	// the growing sorted prefix on every source — then duplicates each source
+	// via the reference-based overload. dst names are srcObjName + suffix +
+	// index. The caller (SceneImpl::DuplicateObjects) finalizes the caches
+	// once after the whole batch.
+	void DuplicateObjects(const std::vector<std::string> &srcObjNames,
+			const std::string &dstObjNameSuffix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
 	// Preallocate the mesh/object caches for a duplication batch of n total
 	// new instances (must be called once before the DuplicateObjects loop,
 	// not per source object: the index maps rehash on reserve)

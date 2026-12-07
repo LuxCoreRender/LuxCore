@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <tuple>
 
+#include <tbb/parallel_sort.h>
+
 #include "luxrays/core/namedobject.h"
 #include "luxrays/usings.h"
 #include "luxrays/utils/strutils.h"
@@ -37,6 +39,87 @@ using namespace luxrays;
 NamedObjectVector::NamedObjectVector() {
 }
 
+void NamedObjectVector::EnsureSorted(bool force) const {
+	// Merge the pending tail into the sorted prefix when it grows past a
+	// small constant threshold: the tail scan in lookups stays O(1024) and
+	// each merge is O(n) (sort the small tail + inplace_merge), so n inserts
+	// + n interleaved lookups cost O(n * 1024 + n^2/1024) — no quadratic
+	// blowup. force=true (FinalizeBulk) does one full parallel_sort instead.
+	if (nameSortedSize == nameIndex.size() && ptrSortedSize == ptrIndex.size())
+		return;
+	auto mergeName = [&] {
+		if (force) {
+			tbb::parallel_sort(nameIndex.begin(), nameIndex.end());
+		} else {
+			std::sort(nameIndex.begin() + nameSortedSize, nameIndex.end());
+			std::inplace_merge(nameIndex.begin(), nameIndex.begin() + nameSortedSize, nameIndex.end());
+		}
+		nameSortedSize = nameIndex.size();
+	};
+	if (force || nameIndex.size() - nameSortedSize > 1024)
+		mergeName();
+	auto mergePtr = [&] {
+		if (force) {
+			tbb::parallel_sort(ptrIndex.begin(), ptrIndex.end());
+		} else {
+			std::sort(ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
+			std::inplace_merge(ptrIndex.begin(), ptrIndex.begin() + ptrSortedSize, ptrIndex.end());
+		}
+		ptrSortedSize = ptrIndex.size();
+	};
+	if (force || ptrIndex.size() - ptrSortedSize > 1024)
+		mergePtr();
+}
+
+const u_int *NamedObjectVector::FindName(const std::string &name) const {
+	EnsureSorted();
+	const uint64_t h = HashName(name);
+	// binary search in the sorted prefix
+	auto lo = std::lower_bound(nameIndex.begin(), nameIndex.begin() + nameSortedSize, h,
+		[](const auto &p, uint64_t v) { return p.first < v; });
+	auto hi = std::upper_bound(nameIndex.begin(), nameIndex.begin() + nameSortedSize, h,
+		[](uint64_t v, const auto &p) { return v < p.first; });
+	for (auto it = lo; it != hi; ++it)
+		if (objs[it->second]->GetName() == name)
+			return &it->second;
+	// linear scan of the pending tail
+	for (size_t i = nameSortedSize; i < nameIndex.size(); ++i)
+		if (nameIndex[i].first == h && objs[nameIndex[i].second]->GetName() == name)
+			return &nameIndex[i].second;
+	return nullptr;
+}
+
+const u_int *NamedObjectVector::FindPtr(const NamedObject *ptr) const {
+	EnsureSorted();
+	auto it = std::lower_bound(ptrIndex.begin(), ptrIndex.begin() + ptrSortedSize, ptr,
+		[](const auto &p, const NamedObject *v) { return p.first < v; });
+	if (it != ptrIndex.begin() + ptrSortedSize && it->first == ptr)
+		return &it->second;
+	for (size_t i = ptrSortedSize; i < ptrIndex.size(); ++i)
+		if (ptrIndex[i].first == ptr)
+			return &ptrIndex[i].second;
+	return nullptr;
+}
+
+// Erase the ptrIndex entry for ptr (sorted prefix via binary search, pending
+// tail via linear scan). Returns true if found.
+static bool ErasePtrEntry(std::vector<std::pair<const NamedObject *, u_int>> &vec,
+		size_t sortedSize, const NamedObject *ptr) {
+	auto mid = vec.begin() + sortedSize;
+	auto it = std::lower_bound(vec.begin(), mid, ptr,
+		[](const auto &p, const NamedObject *v) { return p.first < v; });
+	if (it != mid && it->first == ptr) {
+		vec.erase(it);
+		return true;
+	}
+	for (size_t i = sortedSize; i < vec.size(); ++i)
+		if (vec[i].first == ptr) {
+			vec.erase(vec.begin() + i);
+			return true;
+		}
+	return false;
+}
+
 // Specialization (definition) of DefineObj for NamedObject
 // Derived classes will rely on it
 template<>
@@ -45,12 +128,11 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 
 	const std::string name = obj->GetName();
 
-	auto it = name2index.find(name);
-	if (it != name2index.end()) {
+	if (const u_int *existing = FindName(name)) {
 		// The object already exists in the container
 
 		// Update name/object definition
-		const u_int index = it->second;
+		const u_int index = *existing;
 		NamedObject *oldPtr = objs[index].get();
 		std::swap(objs[index], obj);  // warning: obj now contains the old object
 
@@ -58,44 +140,47 @@ NamedObjectVector::DefineObj(std::unique_ptr<NamedObject>&& obj) {
 		auto& newObjRef = *objs[index];
 
 		// Update index structures (name mapping is unchanged, only the
-		// object pointer at this index changed)
-		ptr2index.erase(oldPtr);
-		ptr2index.emplace(objs[index].get(), index);
+		// object pointer at this index changed). Replacement is rare, so an
+		// erase + append is fine.
+		ErasePtrEntry(ptrIndex, ptrSortedSize, oldPtr);
+		ptrIndex.emplace_back(&newObjRef, index);
 
 		// Return
 		return std::make_tuple(std::ref(newObjRef), std::move(obj));
 
 	} else {
-		// The object does not already exist in the container
-
-		// Add the new name/object definition
+		// The object does not already exist in the container: O(1) append;
+		// the index vectors are merged/sorted lazily by EnsureSorted()
 		const u_int index = objs.size();
+		const uint64_t h = HashName(name);
 		objs.push_back(std::move(obj));  // warning: obj is no more valid (moved...)
 
 		auto& newObjRef = *objs.back();
 
-		// Update index structures
-		name2index.emplace(name, index);
-		ptr2index.emplace(objs.back().get(), index);
+		nameIndex.emplace_back(h, index);
+		ptrIndex.emplace_back(&newObjRef, index);
 
 		return std::make_tuple(std::ref(newObjRef), std::move(std::unique_ptr<NamedObject>()));
 	}
 }
 
-u_int NamedObjectVector::DefineObjNew(std::string &&name, NamedObjectUPtr &&obj) {
+u_int NamedObjectVector::DefineObjNew(const std::string &name, NamedObjectUPtr &&obj) {
 	// Bulk-duplication insert: the caller guarantees the name is new and has
-	// Reserve()d the container, so skip the duplicate-check find() and move
-	// the name into the map instead of copying it twice
+	// Reserve()d the container, so skip the duplicate check and just append
+	// (hash, index) pairs; the vectors are merged by EnsureSorted()/FinalizeBulk()
 	const u_int index = (u_int)objs.size();
+	// Hash BEFORE moving obj: the caller may pass obj->GetName() as `name`,
+	// which dangles once obj is moved
+	const uint64_t h = HashName(name);
 	objs.push_back(std::move(obj));
-	name2index.emplace(std::move(name), index);
-	ptr2index.emplace(objs.back().get(), index);
+	nameIndex.emplace_back(h, index);
+	ptrIndex.emplace_back(objs.back().get(), index);
 	return index;
 }
 
 
 bool NamedObjectVector::IsObjDefined(const string &name) const {
-	return (name2index.find(name) != name2index.end());
+	return FindName(name) != nullptr;
 }
 
 NamedObjectConstRef NamedObjectVector::GetObj(const string &name) const {
@@ -115,25 +200,19 @@ NamedObjectRef NamedObjectVector::GetObj(const u_int index) {
 }
 
 u_int NamedObjectVector::GetIndex(const string &name) const {
-	auto it = name2index.find(name);
-
-	if (it == name2index.end())
-		throw UndefinedNamedObjectError(
-			"Reference to an undefined NamedObject name: " + name
-		);
-	else
-		return it->second;
+	if (const u_int *found = FindName(name))
+		return *found;
+	throw UndefinedNamedObjectError(
+		"Reference to an undefined NamedObject name: " + name
+	);
 }
 
 u_int NamedObjectVector::GetIndex(NamedObjectConstRef o) const {
-	auto it = ptr2index.find(&o);
-
-	if (it == ptr2index.end())
-		throw UndefinedNamedObjectError(
-			"Reference to an undefined NamedObject pointer: " + luxrays::ToString(&o)
-		);
-	else
-		return it->second;
+	if (const u_int *found = FindPtr(&o))
+		return *found;
+	throw UndefinedNamedObjectError(
+		"Reference to an undefined NamedObject pointer: " + luxrays::ToString(&o)
+	);
 }
 
 const string &NamedObjectVector::GetName(const u_int index) const {
@@ -172,30 +251,36 @@ NamedObjectUPtr NamedObjectVector::DeleteObj<NamedObject>(const string &name) {
 	auto removeObjIndex = GetIndex(name);
 	auto lastObjIndex = objs.size() - 1;
 
+	NamedObject *removedPtr = objs[removeObjIndex].get();
+
+	// Erase the removed object's entries. Deletion is rare, so plain linear
+	// scans are fine; afterwards force a lazy re-sort (sorted sizes to 0)
+	// to avoid any prefix-boundary bookkeeping bugs.
+	for (size_t i = 0; i < nameIndex.size(); ++i)
+		if (nameIndex[i].second == removeObjIndex) {
+			nameIndex.erase(nameIndex.begin() + i);
+			break;
+		}
+	ErasePtrEntry(ptrIndex, ptrIndex.size(), removedPtr);  // whole vector
+
 	if (lastObjIndex != removeObjIndex)
 	{
-		NamedObject *removedPtr = objs[removeObjIndex].get();
-		NamedObject *lastPtr = objs[lastObjIndex].get();
-
 		std::swap(objs[removeObjIndex], objs[lastObjIndex]);
 
-		// redo links: the removed name/pointer are gone, the last object
-		// moved to removeObjIndex
-		name2index.erase(name);
-		ptr2index.erase(removedPtr);
-		name2index[objs[removeObjIndex]->GetName()] = removeObjIndex;
-		ptr2index[lastPtr] = removeObjIndex;
-	}
-	else
-	{
-		// last
-		name2index.erase(name);
-		ptr2index.erase(objs[removeObjIndex].get());
+		// the last object moved to removeObjIndex: update its index entries
+		for (auto &e : nameIndex)
+			if (e.second == lastObjIndex)
+				e.second = removeObjIndex;
+		for (auto &e : ptrIndex)
+			if (e.second == lastObjIndex)
+				e.second = removeObjIndex;
 	}
 
 	// remove last
 	NamedObjectUPtr ret = std::move(objs.back());
 	objs.pop_back();
+	nameSortedSize = 0;
+	ptrSortedSize = 0;
 	return std::move(ret);
 }
 
@@ -219,20 +304,15 @@ std::ostream& operator<<(std::ostream& os, const std::reference_wrapper<T>& ref)
     return os;
 }
 
-template<class MapType> void PrintMap(const MapType &map, ostream &os) {
-	typedef typename MapType::const_iterator const_iterator;
-
-	os << "Map[";
-
+template<class VecType> void PrintVec(const VecType &vec, ostream &os) {
+	os << "Vec[";
 	os << "(";
-	for (const_iterator i = map.begin(), iend = map.end(); i != iend; ++i) {
-		if (i != map.begin())
+	for (auto i = vec.begin(), iend = vec.end(); i != iend; ++i) {
+		if (i != vec.begin())
 			os << ", ";
-
 		os << "(" << i->first << ", " << i->second << ")";
 	}
 	os << ")";
-
 	os << "]";
 }
 
@@ -248,12 +328,12 @@ string NamedObjectVector::ToString() const {
 	}
 	ss << ",\n";
 
-	ss << "name2index[";
-	PrintMap(name2index, ss);
+	ss << "nameIndex[";
+	PrintVec(nameIndex, ss);
 	ss << "],\n";
 
-	ss << "ptr2index[";
-	PrintMap(ptr2index, ss);
+	ss << "ptrIndex[";
+	PrintVec(ptrIndex, ss);
 	ss << "]\n";
 
 	ss << "]";

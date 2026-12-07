@@ -417,13 +417,12 @@ void Scene::DuplicateObject(const std::string &srcObjName, const std::string &ds
 	editActions.AddActions(GEOMETRY_EDIT);
 }
 
-void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
-		const u_int count, const float *transMats, const u_int *objectIDs) {
-	auto& srcObj = objDefs.GetSceneObject(srcObjName);
+// Resolve the base triangle mesh of a source object (hoisted out of the
+// per-instance loop: the mesh type switch and the cache lookup happen only
+// once per source)
+static ExtTriangleMesh &ResolveBaseTriangleMesh(SceneObject &srcObj, ExtMeshCache &extMeshCache) {
 	auto& srcMesh = srcObj.GetExtMesh();
 
-	// Resolve the base triangle mesh once, hoisted out of the per-instance
-	// loop (the source name is looked up and hashed only once per batch)
 	const ExtTriangleMesh *baseMeshConst;
 	switch (srcMesh.GetType()) {
 		case TYPE_EXT_TRIANGLE:
@@ -444,8 +443,41 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 					+ ToString(srcMesh.GetType()));
 	}
 	// Non-const base mesh reference, fetched once for the whole batch
-	auto& baseMesh = dynamic_cast<ExtTriangleMesh&>(
+	return dynamic_cast<ExtTriangleMesh&>(
 			extMeshCache.GetExtMesh(baseMeshConst->GetName()));
+}
+
+void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
+		const u_int count, const float *transMats, const u_int *objectIDs) {
+	auto& srcObj = objDefs.GetSceneObject(srcObjName);
+	auto& baseMesh = ResolveBaseTriangleMesh(srcObj, extMeshCache);
+
+	DuplicateObjects(srcObj, baseMesh, dstObjNamePrefix, count, transMats, objectIDs);
+}
+
+void Scene::DuplicateObjects(const std::vector<std::string> &srcObjNames,
+		const std::string &dstObjNameSuffix,
+		const u_int count, const float *transMats, const u_int *objectIDs) {
+	// Pre-resolve every source object and base mesh BEFORE any append: the
+	// by-name lookups then run while the cache index tails are still empty
+	// (pure binary search on the sorted prefix). Resolving per source during
+	// the append loop instead would make each lookup merge the pending tail
+	// into the growing sorted prefix (O(n) each) — quadratic over a batch of
+	// hundreds of thousands of sources.
+	std::vector<SceneObject *> srcObjs(srcObjNames.size());
+	std::vector<ExtTriangleMesh *> baseMeshes(srcObjNames.size());
+	for (size_t i = 0; i < srcObjNames.size(); ++i) {
+		srcObjs[i] = &objDefs.GetSceneObject(srcObjNames[i]);
+		baseMeshes[i] = &ResolveBaseTriangleMesh(*srcObjs[i], extMeshCache);
+	}
+	for (size_t i = 0; i < srcObjNames.size(); ++i)
+		DuplicateObjects(*srcObjs[i], *baseMeshes[i],
+				srcObjNames[i] + dstObjNameSuffix, count, transMats, objectIDs);
+}
+
+void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
+		const std::string &dstObjNamePrefix,
+		const u_int count, const float *transMats, const u_int *objectIDs) {
 
 	const u_int srcObjID = srcObj.GetID();
 	auto& srcMat = srcObj.GetMaterial();
@@ -497,9 +529,9 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 		for (u_int i = 0; i < count; ++i) {
 			const u_int meshIndex = extMeshCache.DefineExtMeshNew(
-				std::move(instNames[i]), std::move(instMeshes[i]));
+				instNames[i], std::move(instMeshes[i]));
 			const u_int objIndex = objDefs.DefineSceneObjectNew(
-				std::move(dstNames[i]), extMeshCache.GetExtMesh(meshIndex).GetName(),
+				dstNames[i], extMeshCache.GetExtMesh(meshIndex).GetName(),
 				std::move(dstObjs[i]));
 
 			// Check if it is a light source
@@ -513,6 +545,8 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 				objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
 			}
 		}
+		// NOTE: no FinalizeBulk here — this runs once per source object and
+		// the caller (SceneImpl::DuplicateObjects) finalizes once per batch
 	}
 
 	editActions.AddActions(GEOMETRY_EDIT);

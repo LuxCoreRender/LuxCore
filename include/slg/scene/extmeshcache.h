@@ -48,8 +48,8 @@ public:
 	// Batch-insert variant for bulk duplication: name must be new (caller
 	// guarantees it and has Reserve()d), name is moved, no duplicate check.
 	// Returns the index of the inserted mesh.
-	u_int DefineExtMeshNew(std::string &&name, ExtMeshUPtr &&mesh) {
-		return meshes.DefineObjNew(std::move(name), std::move(mesh));
+	u_int DefineExtMeshNew(const std::string &name, ExtMeshUPtr &&mesh) {
+		return meshes.DefineObjNew(name, std::move(mesh));
 	}
 	void SetMeshVertexAOV(const std::string &meshName,
 		const unsigned int index, std::span<float> data);
@@ -65,6 +65,11 @@ public:
 	u_int GetSize() const;
 	void Reserve(const size_t n) {
 		meshes.Reserve(n);
+	}
+
+	// Sort the index vectors once after a bulk run of DefineExtMeshNew
+	void FinalizeBulk() {
+		meshes.FinalizeBulk();
 	}
 	auto GetExtMeshNames() const {
 		return meshes.GetNames();

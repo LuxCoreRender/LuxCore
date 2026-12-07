@@ -1270,14 +1270,17 @@ void SceneImpl::DuplicateObjects(const std::vector<std::string> &srcObjNames,
 	// maps rehash on reserve, so this must not be done per source object)
 	GetSlgScene().ReserveDuplication((size_t)srcObjNames.size() * count);
 
-	for (const std::string &srcObjName : srcObjNames) {
-		const std::string dstObjNamePrefix = srcObjName + dstObjNameSuffix;
-		// Batch per source object: the src lookup and base mesh resolution
-		// happen once per src instead of once per instance (the transform
-		// matrices and object IDs are shared by all the srcs)
-		GetSlgScene().DuplicateObjects(srcObjName, dstObjNamePrefix,
-				count, transMats, objectIDs);
-	}
+	// One batch call for all the sources: Scene::DuplicateObjects resolves
+	// every source object and base mesh before any bulk append, so the
+	// by-name lookups don't trigger index merges while the appends grow
+	// (the transform matrices and object IDs are shared by all the srcs)
+	GetSlgScene().DuplicateObjects(srcObjNames, dstObjNameSuffix,
+			count, transMats, objectIDs);
+
+	// Sort the cache index vectors once for the whole batch (per-src
+	// finalization would re-sort the growing vectors once per source)
+	GetSlgScene().GetExtMeshes().FinalizeBulk();
+	GetSlgScene().GetObjects().FinalizeBulk();
 
 	API_END();
 }
