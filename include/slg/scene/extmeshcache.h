@@ -51,6 +51,14 @@ public:
 	u_int DefineExtMeshNew(std::string &&name, ExtMeshUPtr &&mesh) {
 		return meshes.DefineObjNew(std::move(name), std::move(mesh));
 	}
+
+	// Variant for bulk entries that are never looked up by name (instance
+	// meshes created by duplication): skips the name map, saving the string
+	// hash/copy per entry. The mesh keeps its name, so index-based access,
+	// listings and serialization are unaffected.
+	u_int DefineExtMeshNewNoName(ExtMeshUPtr &&mesh) {
+		return meshes.DefineObjNewNoName(std::move(mesh));
+	}
 	void SetMeshVertexAOV(const std::string &meshName,
 		const unsigned int index, std::span<float> data);
 	void SetMeshTriangleAOV(const std::string &meshName,
@@ -61,6 +69,16 @@ public:
 	// Note: before calls to DeleteExtMesh, be sure to not have any instance referencing
 	// the geometry
 	ExtMeshUPtr DeleteExtMesh(const std::string &meshName);
+
+	// Index-based removal (swap-with-back); needed for bulk entries that are
+	// not in the name map (see DefineExtMeshNewNoName)
+	ExtMeshUPtr DeleteExtMesh(const u_int index) {
+		if (deleteMeshData) {
+			auto& mesh = static_cast<ExtMesh&>(meshes.GetObj(index));
+			mesh.Delete();
+		}
+		return dynamic_uptr_cast<ExtMesh>(meshes.DeleteObj(index));
+	}
 
 	u_int GetSize() const;
 	void Reserve(const size_t n) {

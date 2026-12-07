@@ -773,16 +773,20 @@ void Scene::RemoveUnusedMeshes() {
 	for (u_int i = 0; i < objDefs.GetSize(); ++i)
 		objDefs.GetSceneObject(i).AddReferencedMeshes(referencedMesh);
 
-	// Get the list of all defined meshes
+	// Get the list of all defined meshes. Iterate by index (not by name):
+	// bulk-inserted instance meshes are not in the name map, and deletion is
+	// swap-with-back, so the index must not advance after a removal.
 	bool deleted = false;
-	for(const auto &extMeshName: extMeshCache.GetExtMeshNames()) {
-		auto& mesh = extMeshCache.GetExtMesh(extMeshName);
+	for (u_int i = 0; i < extMeshCache.GetSize();) {
+		auto& mesh = extMeshCache.GetExtMesh(i);
 
 		if (referencedMesh.count(&mesh) == 0) {
-			SDL_LOG("Deleting unreferenced mesh: " << extMeshName);
+			SDL_LOG("Deleting unreferenced mesh: " << mesh.GetName());
 			UnregisterMeshShape(mesh);
-			moveToTrash(extMeshCache.DeleteExtMesh(extMeshName));
+			moveToTrash(extMeshCache.DeleteExtMesh(i));
 			deleted = true;
+		} else {
+			++i;
 		}
 	}
 
