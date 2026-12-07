@@ -93,6 +93,47 @@ u_int NamedObjectVector::DefineObjNew(std::string &&name, NamedObjectUPtr &&obj)
 	return index;
 }
 
+u_int NamedObjectVector::DefineObjNewNoName(NamedObjectUPtr &&obj) {
+	// Bulk insert for entries never looked up by name (e.g. instance meshes):
+	// only the object vector and the pointer map are updated, skipping the
+	// string hash/copy/node of name2index. The object keeps its name via
+	// SetName, so GetName(index) and name-based listings still work.
+	const u_int index = (u_int)objs.size();
+	objs.push_back(std::move(obj));
+	ptr2index.emplace(objs.back().get(), index);
+	return index;
+}
+
+NamedObjectUPtr NamedObjectVector::DeleteObj(const u_int index) {
+	// Swap-remove with the last object, fixing up both index maps
+	if (objs.empty()) throw("Trying to delete an object in an empty container");
+	if (index >= objs.size()) throw("Trying to delete an object past the end of the container");
+
+	const u_int lastObjIndex = (u_int)objs.size() - 1;
+	NamedObject *removedPtr = objs[index].get();
+
+	if (lastObjIndex != index) {
+		NamedObject *lastPtr = objs[lastObjIndex].get();
+		std::swap(objs[index], objs[lastObjIndex]);
+		// the moved object may or may not have a name entry (bulk entries
+		// inserted with DefineObjNewNoName don't)
+		const std::string &movedName = objs[index]->GetName();
+		if (name2index.count(movedName))
+			name2index.at(movedName) = index;
+		ptr2index[lastPtr] = index;
+	}
+	{
+		const std::string &removedName = removedPtr->GetName();
+		if (name2index.count(removedName))
+			name2index.erase(removedName);
+	}
+	ptr2index.erase(removedPtr);
+
+	NamedObjectUPtr removed = std::move(objs.back());
+	objs.pop_back();
+	return removed;
+}
+
 
 bool NamedObjectVector::IsObjDefined(const string &name) const {
 	return (name2index.find(name) != name2index.end());

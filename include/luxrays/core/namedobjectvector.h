@@ -81,6 +81,16 @@ public:
 	/// beforehand. Returns the index of the inserted object.
 	u_int DefineObjNew(std::string &&name, NamedObjectUPtr &&obj);
 
+	/// Variant of DefineObjNew that skips the name map entirely (for bulk
+	/// entries that are never looked up by name, e.g. instance meshes: the
+	/// object keeps its name via SetName, so GetName(index) still works).
+	/// Only objs + ptr2index are updated. Returns the index of the object.
+	u_int DefineObjNewNoName(NamedObjectUPtr &&obj);
+
+	/// Index-based removal (swap-with-back; fixes up both index maps).
+	/// Needed for bulk entries not present in name2index.
+	std::unique_ptr<NamedObject> DeleteObj(const u_int index);
+
 	/// Delete a named object from the container.
 	///
 	/// Please note that the name object is just removed, not
