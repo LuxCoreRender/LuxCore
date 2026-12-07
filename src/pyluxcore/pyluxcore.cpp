@@ -1765,6 +1765,32 @@ static std::optional<luxrays::ExtMeshProp<T>> propCopyExternal(
 	return out;
 }
 
+// Raw-pointer variant of propCopyExternal for the columnar path: each layer
+// is a zero-copy slice of the flat base buffer (submesh rows are contiguous),
+// sharing the batch-wide flatOwner via the aliasing shared_ptr constructor
+// (no per-view py::array, no per-view pyOwner, no new control block per layer
+// beyond the alias itself).
+template<typename T, size_t N>
+static std::optional<luxrays::ExtMeshProp<T>> propLayersRaw(
+	const std::vector<const float *> &bases,
+	size_t row0,
+	size_t rows,
+	const std::shared_ptr<void> &owner
+) {
+	if (bases.empty() || !rows)
+		return std::nullopt;
+	luxrays::ExtMeshProp<T> out;
+	if (bases.size() > out.GetMaxLayerNumber())
+		throw std::runtime_error("Too many layers for Scene.DefineShapeExt()");
+	for (size_t i = 0; i < bases.size(); ++i) {
+		// aliasing constructor: shares owner's control block, points at the slice
+		std::shared_ptr<T[]> wrapped(
+			owner, reinterpret_cast<T *>(const_cast<float *>(bases[i] + row0 * N)));
+		out.SetLayer((u_int)i, wrapped, rows);
+	}
+	return out;
+}
+
 template<typename T, size_t N>
 static std::optional<luxrays::ExtMeshProp<T>> propCopy(
 	const std::optional<std::vector<py_float_array>>& layers,
@@ -1832,6 +1858,21 @@ struct ParsedExtMesh {
 	std::shared_ptr<void> triOwner;
 	std::shared_ptr<void> normalsOwner;
 	std::shared_ptr<void> vertexIndicesOwner;
+	// Raw views into the columnar flat buffers (set by parseColumnar only).
+	// When triRaw != nullptr, the py::array fields above are unused and the
+	// single flatOwner keeps the whole batch's base arrays alive; this avoids
+	// constructing one py::array view (plus per-view pyOwner) per submesh per
+	// buffer, which dominates the parse phase at hundreds of thousands of
+	// submeshes.
+	const triangle_underlying_type *triRaw = nullptr;
+	size_t triCount = 0;
+	const float *normalsRaw = nullptr;
+	const float *pointsRaw = nullptr;
+	size_t pointsRows = 0;
+	const uint32_t *viRaw = nullptr;
+	size_t viCount = 0;
+	size_t rows = 0;  // per-submesh row count (normals/attr layer size)
+	std::shared_ptr<void> flatOwner;
 };
 
 // Parse one mesh definition. Must be called with the GIL held.
@@ -1919,6 +1960,15 @@ static luxrays::ShapeUPtr buildExtMesh(
 	const std::unordered_map<std::string, luxrays::ExtTriangleMesh *> *batchLocal = nullptr,
 	const luxrays::VertexBuffer *canonical = nullptr
 ) {
+	// Columnar raw path (set by parseColumnar): triRaw != nullptr → the
+	// py::array fields are unused; use the raw pointers and the batch-wide
+	// flatOwner instead
+	const bool raw = a.triRaw != nullptr;
+	const uint32_t *viPtr = raw ? a.viRaw
+		: (a.hasVertexIndices ? a.vertexIndices.data() : nullptr);
+	const size_t viN = raw ? a.viCount
+		: (a.hasVertexIndices ? (size_t)a.vertexIndices.size() : 0);
+
 	luxrays::VertexBuffer points;
 	const luxrays::VertexBuffer *sharedPoints = &points;
 	// When sharing the points of an existing mesh, that buffer is already in
@@ -1934,8 +1984,8 @@ static luxrays::ShapeUPtr buildExtMesh(
 		// Submesh referencing the shape's canonical buffer: gather only its
 		// own points (countVertices) through the local->global vertex map.
 		// Triangles and attribute arrays stay local (sized countVertices).
-		const u_int n = (u_int)a.vertexIndices.size();
-		const uint32_t *vi = a.vertexIndices.data();
+		const u_int n = (u_int)viN;
+		const uint32_t *vi = viPtr;
 		points.Allocate(n);
 		for (u_int i = 0; i < n; ++i) {
 			if (vi[i] >= canonical->Count())
@@ -1982,19 +2032,33 @@ static luxrays::ShapeUPtr buildExtMesh(
 		srcTrans = 	srcTriMesh->GetLocal2World(0.f);
 	}
 
-	if (sharedPoints == &points && !gathered)
-		points = dataCopyBuffer<float, 3, luxrays::VertexBuffer>(a.pointsArr, a.meshName, "Points");
+	if (sharedPoints == &points && !gathered) {
+		if (raw)
+			points = luxrays::VertexBuffer(
+				std::span<const float>(a.pointsRaw, a.pointsRows * 3));
+		else
+			points = dataCopyBuffer<float, 3, luxrays::VertexBuffer>(a.pointsArr, a.meshName, "Points");
+	}
 
-	// Triangles (zero-copy: wraps the numpy buffer, kept alive by triOwner)
-	luxrays::TriangleBuffer triangles =
-		dataCopyBufferExternal<luxrays::Triangle::subtype_t, 3, luxrays::TriangleBuffer>(
+	// Triangles (zero-copy)
+	luxrays::TriangleBuffer triangles;
+	if (raw)
+		triangles = luxrays::TriangleBuffer::WrapExternal(
+			const_cast<triangle_underlying_type *>(a.triRaw), a.triCount, a.flatOwner);
+	else
+		triangles = dataCopyBufferExternal<luxrays::Triangle::subtype_t, 3, luxrays::TriangleBuffer>(
 			a.tri, std::move(a.triOwner), a.meshName, "Triangles");
 
 	// Normals (zero-copy)
 	luxrays::NormalBuffer normals;
-	if (a.n)
-		normals = dataCopyBufferExternal<float, 3, luxrays::NormalBuffer>(
-			a.n.value(), std::move(a.normalsOwner), a.meshName, "Normals");
+	if (raw ? a.normalsRaw != nullptr : a.n.has_value()) {
+		if (raw)
+			normals = luxrays::NormalBuffer::WrapExternal(
+				const_cast<float *>(a.normalsRaw), a.rows, a.flatOwner);
+		else
+			normals = dataCopyBufferExternal<float, 3, luxrays::NormalBuffer>(
+				a.n.value(), std::move(a.normalsOwner), a.meshName, "Normals");
+	}
 
 	// A zero-copy (WrapExternal) normals buffer always reports
 	// IsShared() == false, so ApplyTransform() below would rotate the
@@ -2065,8 +2129,8 @@ static luxrays::ShapeUPtr buildExtMesh(
 		// used-vertex map (m0), so compose the exported vertex_indices with
 		// it: the stored map must stay in sync with the compacted local data
 		// (map.size() == count of local rows)
-		const u_int n = (u_int)a.vertexIndices.size();
-		const uint32_t *vi = a.vertexIndices.data();
+		const u_int n = (u_int)viN;
+		const uint32_t *vi = viPtr;
 		const std::vector<u_int> &m0 = newMesh->GetVertexMap();
 		std::vector<u_int> vmap(m0.size());
 		for (size_t l = 0; l < m0.size(); ++l) {
@@ -2098,8 +2162,9 @@ static luxrays::ShapeUPtr buildExtMesh(
 // first payload's points array, applying the mesh transform once (world
 // space). Submeshes then gather their own points from it via vertex_indices.
 static luxrays::VertexBuffer buildCanonicalPoints(const ParsedExtMesh &a) {
-	luxrays::VertexBuffer canonical =
-		dataCopyBuffer<float, 3, luxrays::VertexBuffer>(a.pointsArr, a.meshName, "Points");
+	luxrays::VertexBuffer canonical = a.triRaw
+		? luxrays::VertexBuffer(std::span<const float>(a.pointsRaw, a.pointsRows * 3))
+		: dataCopyBuffer<float, 3, luxrays::VertexBuffer>(a.pointsArr, a.meshName, "Points");
 	if (a.luxtrans.has_value()) {
 		const luxrays::Transform &t = a.luxtrans.value();
 		for (u_int i = 0; i < canonical.Count(); ++i)
@@ -2240,6 +2305,28 @@ static std::vector<ParsedExtMesh> parseColumnar(const py::dict &col) {
 	for (auto l : uv_layers) uvArr.push_back(py::cast<py_float_array>(l));
 	for (auto l : col_layers) colArr.push_back(py::cast<py_float_array>(l));
 	for (auto l : alpha_layers) alphaArr.push_back(py::cast<py_float_array>(l));
+	// Raw base pointers of the attribute layers (taken after all push_backs)
+	std::vector<const float *> uvBases, colBases, alphaBases;
+	for (auto &a : uvArr) uvBases.push_back(a.data());
+	for (auto &a : colArr) colBases.push_back(a.data());
+	for (auto &a : alphaArr) alphaBases.push_back(a.data());
+
+	// One owner for all flat base arrays of the batch, instead of one pyOwner
+	// per per-submesh view: released with the GIL when the last referencing
+	// buffer/layer dies
+	auto baseObjs = std::make_unique<std::vector<py::object>>();
+	baseObjs->push_back(triangles);
+	baseObjs->push_back(normals);
+	baseObjs->push_back(pointsArr);
+	baseObjs->push_back(vindices);
+	for (auto &a : uvArr) baseObjs->push_back(a);
+	for (auto &a : colArr) baseObjs->push_back(a);
+	for (auto &a : alphaArr) baseObjs->push_back(a);
+	std::shared_ptr<void> flatOwner(baseObjs.release(), [](void *p) {
+		PyGILState_STATE g = PyGILState_Ensure();
+		delete static_cast<std::vector<py::object> *>(p);
+		PyGILState_Release(g);
+	});
 
 	// Creases are shared by the whole batch and defined on the first submesh
 	// only (same as BlendLuxCore stripping them from the other payloads)
@@ -2275,48 +2362,33 @@ static std::vector<ParsedExtMesh> parseColumnar(const py::dict &col) {
 		const int64_t t0 = triOff[g], t1 = triOff[g + 1];
 		const int64_t r0 = rowOff[g], r1 = rowOff[g + 1];
 		const int64_t v0 = viOff[g], v1 = viOff[g + 1];
-		const py::ssize_t nRows = (py::ssize_t)(r1 - r0);
+		const size_t nRows = (size_t)(r1 - r0);
 
-		a.tri = py::array_t<triangle_underlying_type, py::array::c_style>(
-			{(py::ssize_t)((t1 - t0) / 3), (py::ssize_t)3},
-			{(py::ssize_t)(3 * sizeof(triangle_underlying_type)), (py::ssize_t)sizeof(triangle_underlying_type)},
-			triData + t0, triangles);
+		// Raw views into the flat buffers (submesh slices are contiguous):
+		// no per-submesh py::array view, no per-view pyOwner
+		a.rows = nRows;
+		a.triRaw = reinterpret_cast<const triangle_underlying_type *>(triData + t0);
+		a.triCount = (size_t)(t1 - t0) / 3;
+		a.normalsRaw = nrmData + r0 * 3;
 		if (sharePoints) {
 			if (g == 0) {
-				a.pointsArr = pointsArr;
+				a.pointsRaw = ptsData;
+				a.pointsRows = (size_t)pointsArr.shape(0);
 			} else {
 				a.pointsIsName = true;
 				a.srcMeshName = py::cast<std::string>(names[0]);
 			}
 			a.hasVertexIndices = true;
-			a.vertexIndices = py::array_t<uint32_t, py::array::c_style>(
-				{(py::ssize_t)(v1 - v0)}, {(py::ssize_t)sizeof(uint32_t)}, viData + v0, vindices);
+			a.viRaw = viData + v0;
+			a.viCount = (size_t)(v1 - v0);
 		} else {
-			a.pointsArr = py_float_array(
-				{(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)},
-				ptsData + r0 * 3, pointsArr);
+			a.pointsRaw = ptsData + r0 * 3;
+			a.pointsRows = nRows;
 		}
-		a.n = py_float_array(
-			{(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)},
-			nrmData + r0 * 3, normals);
-		// The meshes outlive this call and wrap the numpy memory zero-copy:
-		// keep the views (and through them the flat base arrays) alive with
-		// GIL-safe owners, exactly like parseExtMeshArgs does
-		a.triOwner = pyOwner(a.tri);
-		a.normalsOwner = pyOwner(a.n.value());
-		if (a.hasVertexIndices)
-			a.vertexIndicesOwner = pyOwner(a.vertexIndices);
-
-		std::vector<py_float_array> uvs, cols, alphas;
-		for (auto &arr : uvArr)
-			uvs.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)2}, {(py::ssize_t)(2 * sizeof(float)), (py::ssize_t)sizeof(float)}, arr.data() + r0 * 2, arr));
-		for (auto &arr : colArr)
-			cols.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)3}, {(py::ssize_t)(3 * sizeof(float)), (py::ssize_t)sizeof(float)}, arr.data() + r0 * 3, arr));
-		for (auto &arr : alphaArr)
-			alphas.push_back(py_float_array({(py::ssize_t)nRows, (py::ssize_t)1}, {(py::ssize_t)sizeof(float), (py::ssize_t)sizeof(float)}, arr.data() + r0, arr));
-		a.uvs = propCopyExternal<luxrays::UV, 2>(uvs, "UVs", a.meshName);
-		a.cols = propCopyExternal<luxrays::Spectrum, 3>(cols, "colors", a.meshName);
-		a.alphas = propCopyExternal<float, 1>(alphas, "alphas", a.meshName);
+		a.flatOwner = flatOwner;
+		a.uvs = propLayersRaw<luxrays::UV, 2>(uvBases, (size_t)r0, nRows, flatOwner);
+		a.cols = propLayersRaw<luxrays::Spectrum, 3>(colBases, (size_t)r0, nRows, flatOwner);
+		a.alphas = propLayersRaw<float, 1>(alphaBases, (size_t)r0, nRows, flatOwner);
 
 		if (!transObj.is_none())
 			a.luxtrans = luxrays::Transform(py::cast<py_float_array>(transObj).data());
@@ -2412,11 +2484,6 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	// re-locking is a no-op on this thread.
 	{
 		std::lock_guard<std::recursive_mutex> batchLock(scene->GetSlgScene().MeshDefMutex());
-		// Reserve the mesh cache up front so the per-submesh DefineMesh
-		// inserts below don't rehash the index maps while growing to
-		// hundreds of thousands of entries
-		auto &extMeshes = scene->GetSlgScene().GetExtMeshes();
-		extMeshes.Reserve(extMeshes.GetSize() + built.size());
 		// Define all the shapes first, install the canonical buffer on the
 		// group shape, and only then register the meshes: RegisterMeshShape
 		// checks every vertex-map index against the shape's buffer
@@ -2429,8 +2496,10 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 		}
 		if (canonicalPtr && !canonicalShapeName.empty())
 			scene->GetSlgScene().SetShapeVertexBuffer(canonicalShapeName, canonical);
-		for (auto &m : meshes)
-			scene->DefineMesh(std::move(m));
+		// One batch call for all the mesh insertions (single lock, single
+		// cache reserve, single edit flag) instead of one DefineMesh per
+		// submesh
+		scene->GetSlgScene().DefineMeshBatch(std::move(meshes));
 	}
 	}
 }
