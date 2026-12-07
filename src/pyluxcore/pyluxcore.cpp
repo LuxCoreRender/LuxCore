@@ -1832,12 +1832,6 @@ struct ParsedExtMesh {
 	std::shared_ptr<void> vertexIndicesOwner;
 };
 
-static std::optional<std::vector<py_float_array>> optLayers(const py::object &o) {
-	if (o.is_none())
-		return std::nullopt;
-	return py::cast<std::vector<py_float_array>>(o);
-}
-
 // Parse one mesh definition. Must be called with the GIL held.
 static ParsedExtMesh parseExtMeshArgs(
 	const std::string &meshName,
@@ -2334,35 +2328,14 @@ static std::vector<ParsedExtMesh> parseColumnar(const py::dict &col) {
 }
 
 static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::object &payloadsObj) {
-	std::vector<ParsedExtMesh> parsed;
-	if (py::isinstance<py::dict>(payloadsObj) && py::cast<py::dict>(payloadsObj).contains("columnar")) {
-		parsed = parseColumnar(py::cast<py::dict>(payloadsObj));
-	} else {
-	const py::list payloads = py::cast<py::list>(payloadsObj);
-	parsed.reserve(py::len(payloads));
-	for (py::handle h : payloads) {
-		py::dict d = py::cast<py::dict>(h);
-		py::object vertexIndices = py::none();
-		if (d.contains("vertex_indices") && !d["vertex_indices"].is_none())
-			vertexIndices = py::reinterpret_borrow<py::object>(d["vertex_indices"]);
-		parsed.push_back(parseExtMeshArgs(
-			py::cast<std::string>(d["name"]),
-			d["points"], d["triangles"], d["normals"],
-			optLayers(d["uvs"]), optLayers(d["colors"]), optLayers(d["alphas"]),
-			d["transformation"], d["crease_pairs"], d["crease_weights"],
-			py::cast<bool>(d["normals_pretransformed"]),
-			d.contains("tri_aov_index") ? py::cast<int>(d["tri_aov_index"]) : -1,
-			d.contains("tri_aov_value") ? py::cast<float>(d["tri_aov_value"]) : 0.0f,
-			vertexIndices,
-			// 'shape_name' is the current key; 'submesh_name' is the
-			// deprecated alias
-			(d.contains("shape_name") && !d["shape_name"].is_none())
-				? std::optional<std::string>(py::cast<std::string>(d["shape_name"]))
-				: (d.contains("submesh_name") && !d["submesh_name"].is_none())
-					? std::optional<std::string>(py::cast<std::string>(d["submesh_name"]))
-					: std::nullopt));
-	}
-	}
+	// Columnar only: the single flat dict produced by
+	// compute_submeshes_c(columnar=True). The former list-of-dicts form
+	// (one payload dict per submesh) is no longer accepted.
+	if (!py::isinstance<py::dict>(payloadsObj) || !py::cast<py::dict>(payloadsObj).contains("columnar"))
+		throw std::runtime_error(
+			"Scene.DefineShapeExt: expects the columnar payload dict produced by "
+			"compute_submeshes_c(columnar=True) (a dict with a 'columnar' key)");
+	std::vector<ParsedExtMesh> parsed = parseColumnar(py::cast<py::dict>(payloadsObj));
 	{
 	py::gil_scoped_release release;
 	// Build all meshes first, WITHOUT the mesh-def lock: the build only copies
@@ -3601,10 +3574,10 @@ PYBIND11_MODULE(pyluxcore, m) {
 		"DefineShapeExt",
 		&Scene_DefineShapeExt,
 		"Batch version of DefineMeshExt defining one Shape and its submeshes: "
-		"takes a list of payload dicts (same keys as the DefineMeshExt kwargs, "
-		"plus optional tri_aov_index / tri_aov_value; the group name is the "
-		"'shape_name' key, 'submesh_name' is a deprecated alias) and defines "
-		"them all with one GIL release and one mesh-def mutex acquisition",
+		"takes the single columnar payload dict produced by "
+		"compute_submeshes_c(columnar=True) (a dict with a 'columnar' key) and "
+		"defines all submeshes with one GIL release and one mesh-def mutex "
+		"acquisition",
 		py::arg("payloads")
 	)
 	.def(
