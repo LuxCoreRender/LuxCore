@@ -2327,15 +2327,15 @@ static std::vector<ParsedExtMesh> parseColumnar(const py::dict &col) {
 	return parsed;
 }
 
-static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::object &payloadsObj) {
-	// Columnar only: the single flat dict produced by
-	// compute_submeshes_c(columnar=True). The former list-of-dicts form
-	// (one payload dict per submesh) is no longer accepted.
-	if (!py::isinstance<py::dict>(payloadsObj) || !py::cast<py::dict>(payloadsObj).contains("columnar"))
+// Columnar only: takes the single flat dict produced by
+// compute_submeshes_c(columnar=True) (declared as py::dict, so pybind11
+// rejects non-dict arguments with a TypeError before the body runs).
+static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payloads) {
+	if (!payloads.contains("columnar"))
 		throw std::runtime_error(
 			"Scene.DefineShapeExt: expects the columnar payload dict produced by "
 			"compute_submeshes_c(columnar=True) (a dict with a 'columnar' key)");
-	std::vector<ParsedExtMesh> parsed = parseColumnar(py::cast<py::dict>(payloadsObj));
+	std::vector<ParsedExtMesh> parsed = parseColumnar(payloads);
 	{
 	py::gil_scoped_release release;
 	// Build all meshes first, WITHOUT the mesh-def lock: the build only copies
