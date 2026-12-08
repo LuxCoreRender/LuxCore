@@ -1791,6 +1791,26 @@ static std::optional<luxrays::ExtMeshProp<T>> propLayersRaw(
 	return out;
 }
 
+// Re-wrap already-wrapped layers non-owningly: the aliasing shared_ptr points
+// at the same memory with an empty deleter, so no atomic incref on the batch
+// owner per submesh (the owner is registered once on the group Shape).
+template<typename T>
+static std::optional<luxrays::ExtMeshProp<T>> propLayersNonOwning(
+	const std::optional<luxrays::ExtMeshProp<T>> &in
+) {
+	if (!in)
+		return std::nullopt;
+	luxrays::ExtMeshProp<T> out;
+	for (u_int l = 0; l < in->GetMaxLayerNumber(); ++l) {
+		if (!in->LayerHasValues(l))
+			continue;
+		auto layer = in->GetLayer(l);
+		std::shared_ptr<T[]> wrapped(layer.get(), [](T *) {});  // non-owning alias
+		out.SetLayer(l, wrapped, in->GetLayerSize());
+	}
+	return out;
+}
+
 template<typename T, size_t N>
 static std::optional<luxrays::ExtMeshProp<T>> propCopy(
 	const std::optional<std::vector<py_float_array>>& layers,
@@ -1967,15 +1987,17 @@ static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
 	const uint32_t *vi = a.viRaw;
 	const size_t viN = a.viCount;
 
-	// Triangles keep local indices (zero-copy wrap of the batch slice)
-	luxrays::TriangleBuffer triangles = luxrays::TriangleBuffer::WrapExternal(
-		const_cast<triangle_underlying_type *>(a.triRaw), a.triCount, a.flatOwner);
+	// Triangles keep local indices (zero-copy, NON-OWNING wrap of the batch
+	// slice: the batch flatOwner is registered once on the group Shape, so
+	// no atomic incref on it per submesh)
+	luxrays::TriangleBuffer triangles = luxrays::TriangleBuffer::WrapExternalNonOwning(
+		const_cast<triangle_underlying_type *>(a.triRaw), a.triCount);
 
-	// Normals: local slice of the flat batch array
+	// Normals: local slice of the flat batch array (non-owning as well)
 	luxrays::NormalBuffer normals;
 	if (a.normalsRaw != nullptr)
-		normals = luxrays::NormalBuffer::WrapExternal(
-			const_cast<float *>(a.normalsRaw), a.rows, a.flatOwner);
+		normals = luxrays::NormalBuffer::WrapExternalNonOwning(
+			const_cast<float *>(a.normalsRaw), a.rows);
 
 	// Per-vertex attribute slices are local (nRows), matching the local
 	// triangle indices
@@ -2009,9 +2031,9 @@ static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
 		groupShape,
 		std::move(triangles),
 		std::move(normals),
-		a.uvs,
-		a.cols,
-		a.alphas,
+		propLayersNonOwning<luxrays::UV>(a.uvs),
+		propLayersNonOwning<luxrays::Spectrum>(a.cols),
+		propLayersNonOwning<float>(a.alphas),
 		0.f,
 		luxrays::ExtTriangleMesh::LocalDataTag(),
 		std::move(vmap)
@@ -2550,8 +2572,15 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	// per-submesh Shape object is created. Non-gathered payloads keep the
 	// per-mesh Shape path.
 	luxrays::ShapeUPtr groupShape;
-	if (canonicalPtr && !canonicalShapeName.empty())
+	if (canonicalPtr && !canonicalShapeName.empty()) {
 		groupShape = std::make_unique<luxrays::Shape>(canonicalShapeName, *canonicalPtr);
+		// The batch-wide flatOwner keeps all the non-owning wraps of this
+		// batch's submeshes alive; owned by the group Shape, whose submeshes
+		// all reference it (Mesh holds a const Shape&), so they cannot
+		// outlive it. One incref per batch, serial: no contention.
+		if (!parsed.empty() && parsed[0].flatOwner)
+			groupShape->AddExternalBufferOwner(parsed[0].flatOwner);
+	}
 	const luxrays::Shape *groupShapePtr = groupShape.get();
 
 	std::vector<luxrays::ShapeUPtr> built(parsed.size());
