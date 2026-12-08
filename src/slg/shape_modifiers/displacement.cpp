@@ -322,9 +322,9 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 					const std::size_t s1 = indices.size() * (t + 1) / T;
 					auto &cc = chunkCard[t];
 					for (std::size_t s = s0; s < s1; ++s) {
-						const auto &map = submeshes[indices[s]].get().GetVertexMap();
-						for (std::size_t l = 0; l < map.size(); ++l)
-							++cc[map[l]];
+						const auto &sub = submeshes[indices[s]].get();
+						for (std::size_t l = 0; l < sub.GetTotalVertexCount(); ++l)
+							++cc[sub.MapLocalToGlobal((u_int)l)];
 					}
 				}
 			});
@@ -357,10 +357,9 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 				for (std::size_t li = r.begin(); li < r.end(); ++li) {
 					ExtTriangleMesh &sm = submeshes[indices[li]].get();
 					const auto localVerts = sm.GetVertices();
-					const auto &map = sm.GetVertexMap();
 					const auto dispVerts = localDisp[li].GetObjects();
-					for (std::size_t l = 0; l < map.size(); ++l) {
-						const u_int g = map[l];
+					for (std::size_t l = 0; l < sm.GetTotalVertexCount(); ++l) {
+						const u_int g = sm.MapLocalToGlobal(l);
 						if (card[g] == 1)
 							disp[g] = groupBuf[g] + Vector(dispVerts[l] - localVerts[l]);
 					}
@@ -372,10 +371,9 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 		for (std::size_t li = 0; li < indices.size(); ++li) {
 			ExtTriangleMesh &sm = submeshes[indices[li]].get();
 			const auto localVerts = sm.GetVertices();
-			const auto &map = sm.GetVertexMap();
 			const auto dispVerts = localDisp[li].GetObjects();
-			for (std::size_t l = 0; l < map.size(); ++l) {
-				const u_int g = map[l];
+			for (std::size_t l = 0; l < sm.GetTotalVertexCount(); ++l) {
+				const u_int g = sm.MapLocalToGlobal(l);
 				if (card[g] >= 2) {
 					auto &e = seam[g];
 					e.first += Vector(dispVerts[l] - localVerts[l]);
@@ -403,7 +401,9 @@ ShapeUPtr DisplacementShape::ApplyToShape(
 				// the storage); the mesh is rebuilt COMPACTED on it through the
 				// submesh's own vertex map, so it costs O(its own vertex count)
 				auto subShape = std::make_unique<Shape>(sm.GetName(), VertexBuffer(newVertices));
-				auto mesh = MakeCompactView(sm, *subShape, sm.GetVertexMap());
+				auto mesh = sm.HasVertexMap()
+					? MakeCompactView(sm, *subShape, *sm.GetVertexMap())
+					: MakeGlobalView(sm, *subShape);  // global mesh: identity map
 				if (params.normalSmooth)
 					mesh->ComputeNormals();
 				mesh->SetName(single ? resultName : resultName + "i" + ToString(wi));

@@ -282,20 +282,26 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	assert(not shapeName.empty());
 	assert(shapeDefs.IsShapeDefined(shapeName));
 
-	// A registered mesh never owns its points directly: it always carries a
-	// vertex map into the Shape's canonical buffer, and every mapped index
+	// A registered mesh never owns its points directly: its indices address
+	// the Shape's canonical buffer, either through a vertex map (compacted
+	// mesh) or directly (global mesh, nullopt map = identity); every index
 	// must be in range of that buffer
 	Shape &shape = shapeDefs.GetShape(shapeName);
-	if (!mesh.HasVertexMap() && mesh.GetTotalTriangleCount() > 0)
-		throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
-			+ "' has no vertex map (a mesh never owns its points directly)");
-	const std::vector<u_int> &vertexMap = mesh.GetVertexMap();
 	const size_t shapeVertCount = shape.GetVertices().Count();
-	for (const u_int g : vertexMap)
-		if (g >= shapeVertCount)
-			throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
-				+ "' vertex map index " + ToString(g) + " out of range of shape '"
-				+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
+	if (mesh.HasVertexMap()) {
+		for (const u_int g : *mesh.GetVertexMap())
+			if (g >= shapeVertCount)
+				throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+					+ "' vertex map index " + ToString(g) + " out of range of shape '"
+					+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
+	} else if (mesh.GetTotalTriangleCount() > 0) {
+		for (const Triangle &t : mesh.GetTriangles())
+			for (u_int c = 0; c < 3; ++c)
+				if (t.v[c] >= shapeVertCount)
+					throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+						+ "' triangle index " + ToString(t.v[c]) + " out of range of shape '"
+						+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
+	}
 	// Avoid double registration when a mesh is redefined (O(1) membership
 	// test: a linear scan here is O(submesh count) per registered mesh,
 	// i.e. O(n^2) when a shape groups hundreds of thousands of submeshes)

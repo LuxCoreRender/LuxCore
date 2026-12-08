@@ -1954,6 +1954,84 @@ static ParsedExtMesh parseExtMeshArgs(
 // name. When the points source is one of them, it is used directly and no
 // lock is needed (the batch keeps the source alive until insertion). Only
 // sources outside the batch fall back to the locked scene-cache lookup.
+// Columnar vertex_indices path: build a submesh directly on the batch's group
+// Shape (which owns the canonical point buffer). The submesh keeps its LOCAL
+// triangle indices and per-vertex attribute slices (UV seams make attributes
+// discontinuous, so they cannot be global), plus the exported vertex_indices
+// as its local->canonical vertex map. No per-submesh Shape object is created.
+static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
+	ParsedExtMesh &a,
+	const luxrays::Shape &groupShape,
+	const luxrays::VertexBuffer *canonical
+) {
+	const uint32_t *vi = a.viRaw;
+	const size_t viN = a.viCount;
+
+	// Triangles keep local indices (zero-copy wrap of the batch slice)
+	luxrays::TriangleBuffer triangles = luxrays::TriangleBuffer::WrapExternal(
+		const_cast<triangle_underlying_type *>(a.triRaw), a.triCount, a.flatOwner);
+
+	// Normals: local slice of the flat batch array
+	luxrays::NormalBuffer normals;
+	if (a.normalsRaw != nullptr)
+		normals = luxrays::NormalBuffer::WrapExternal(
+			const_cast<float *>(a.normalsRaw), a.rows, a.flatOwner);
+
+	// Per-vertex attribute slices are local (nRows), matching the local
+	// triangle indices
+	assert(!a.uvs || a.uvs->GetLayerSize() == a.rows);
+	assert(!a.cols || a.cols->GetLayerSize() == a.rows);
+	assert(!a.alphas || a.alphas->GetLayerSize() == a.rows);
+
+	// The exported vertex_indices are the local->canonical vertex map
+	std::vector<u_int> vmap(viN);
+	for (size_t l = 0; l < viN; ++l) {
+		if (vi[l] >= canonical->Count())
+			throw std::runtime_error("Scene.DefineMeshExt: vertex_indices out of range in mesh '" + a.meshName + "'");
+		vmap[l] = vi[l];
+	}
+
+	// The canonical buffer is already in world space when a transformation is
+	// present: rotate the local normals (deep copy first, the wrapped slice is
+	// shared batch memory)
+	if (a.luxtrans.has_value() && normals && !a.normals_pretransformed) {
+		luxrays::NormalBuffer writableNormals;
+		writableNormals.Set(normals);
+		normals = std::move(writableNormals);
+		const luxrays::Transform srcTrans = a.luxtrans.value();
+		for (u_int i = 0; i < normals.Count(); ++i) {
+			normals[i] *= srcTrans;
+			normals[i] = luxrays::Normalize(normals[i]);
+		}
+	}
+
+	auto mesh = std::make_unique<luxrays::ExtTriangleMesh>(
+		groupShape,
+		std::move(triangles),
+		std::move(normals),
+		a.uvs,
+		a.cols,
+		a.alphas,
+		0.f,
+		luxrays::ExtTriangleMesh::LocalDataTag(),
+		std::move(vmap)
+	);
+	mesh->SetName(a.meshName);
+	mesh->SetShapeName(a.shapeName ? *a.shapeName : a.meshName);
+
+	if (!a.upairs.empty())
+		mesh->SetCreases(std::move(a.upairs), std::move(a.weights));
+	if (a.luxtrans.has_value())
+		mesh->SetLocal2World(a.luxtrans.value());
+
+	// Optional constant per-triangle AOV (e.g. material slot)
+	if (a.tri_aov_index >= 0) {
+		std::vector<float> aov(triangles.Count(), a.tri_aov_value);
+		mesh->SetTriAOV((u_int)a.tri_aov_index, std::span<float>(aov.data(), aov.size()));
+	}
+	return mesh;
+}
+
 static luxrays::ShapeUPtr buildExtMesh(
 	const SceneImplPtr &scene,
 	ParsedExtMesh &a,
@@ -2131,7 +2209,7 @@ static luxrays::ShapeUPtr buildExtMesh(
 		// (map.size() == count of local rows)
 		const u_int n = (u_int)viN;
 		const uint32_t *vi = viPtr;
-		const std::vector<u_int> &m0 = newMesh->GetVertexMap();
+		const std::vector<u_int> &m0 = *newMesh->GetVertexMap();
 		std::vector<u_int> vmap(m0.size());
 		for (size_t l = 0; l < m0.size(); ++l) {
 			if (m0[l] >= n)
@@ -2419,7 +2497,6 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	// gathers from it, so no batch-local name map is needed (batchLocal =
 	// nullptr; cross-batch points-by-name sources still resolve through the
 	// locked scene-cache lookup inside buildExtMesh).
-	std::vector<luxrays::ShapeUPtr> built(parsed.size());
 	// Canonical (shape) point buffer, built once from the first payload that
 	// carries a points array; every submesh with vertex_indices gathers its
 	// own points from it
@@ -2468,13 +2545,28 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 			break;
 		}
 	}
+	// One group Shape owns the canonical point buffer; vertex_indices
+	// submeshes are built directly on it (local data + vertex map), so no
+	// per-submesh Shape object is created. Non-gathered payloads keep the
+	// per-mesh Shape path.
+	luxrays::ShapeUPtr groupShape;
+	if (canonicalPtr && !canonicalShapeName.empty())
+		groupShape = std::make_unique<luxrays::Shape>(canonicalShapeName, *canonicalPtr);
+	const luxrays::Shape *groupShapePtr = groupShape.get();
+
+	std::vector<luxrays::ShapeUPtr> built(parsed.size());
+	std::vector<luxrays::ExtTriangleMeshUPtr> builtMeshes(parsed.size());
 	// The per-submesh builds are independent (each touches only its own
-	// payload), so run them in parallel; built[i] indexed writes are
-	// thread-safe. Exceptions propagate to the calling thread.
+	// payload), so run them in parallel; indexed writes are thread-safe.
+	// Exceptions propagate to the calling thread.
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, parsed.size()),
 		[&](const tbb::blocked_range<size_t> &r) {
-			for (size_t i = r.begin(); i < r.end(); ++i)
-				built[i] = buildExtMesh(scene, parsed[i], nullptr, canonicalPtr);
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				if (parsed[i].hasVertexIndices && canonicalPtr && groupShapePtr)
+					builtMeshes[i] = buildGlobalSubmesh(parsed[i], *groupShapePtr, canonicalPtr);
+				else
+					built[i] = buildExtMesh(scene, parsed[i], nullptr, canonicalPtr);
+			}
 		});
 	// One lock for the insertions only: per mesh it is just a cache map
 	// insert + vector push + edit flag (O(1)), so the lock hold time is
@@ -2484,17 +2576,22 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 	// re-locking is a no-op on this thread.
 	{
 		std::lock_guard<std::recursive_mutex> batchLock(scene->GetSlgScene().MeshDefMutex());
-		// Define all the shapes first, install the canonical buffer on the
-		// group shape, and only then register the meshes: RegisterMeshShape
-		// checks every vertex-map index against the shape's buffer
+		// Define the group shape first: RegisterMeshShape checks every
+		// vertex-map index against the shape's buffer
+		if (groupShape)
+			scene->DefineShape(std::move(groupShape));
 		std::vector<luxrays::ExtTriangleMeshUPtr> meshes;
 		meshes.reserve(built.size());
-		for (auto &s : built) {
-			auto m = s->ReleaseOwnedMeshes();
-			meshes.push_back(std::move(m[0]));
-			scene->DefineShape(std::move(s));
+		for (size_t i = 0; i < built.size(); ++i) {
+			if (builtMeshes[i])
+				meshes.push_back(std::move(builtMeshes[i]));
+			else if (built[i]) {
+				auto m = built[i]->ReleaseOwnedMeshes();
+				meshes.push_back(std::move(m[0]));
+				scene->DefineShape(std::move(built[i]));
+			}
 		}
-		if (canonicalPtr && !canonicalShapeName.empty())
+		if (canonicalPtr && !canonicalShapeName.empty() && !groupShape)
 			scene->GetSlgScene().SetShapeVertexBuffer(canonicalShapeName, canonical);
 		// One batch call for all the mesh insertions (single lock, single
 		// cache reserve, single edit flag) instead of one DefineMesh per

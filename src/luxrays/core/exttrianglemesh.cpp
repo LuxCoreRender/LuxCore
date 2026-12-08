@@ -238,6 +238,41 @@ ExtTriangleMesh::ExtTriangleMesh(
 	Preprocess();
 }
 
+ExtTriangleMesh::ExtTriangleMesh(
+	const Shape &shape,
+	TriangleBuffer&& meshTris,
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas,
+	const float bRadius,
+	GlobalDataTag
+) :
+	Mesh(shape),
+	TriangleMesh(shape, std::move(meshTris)),
+	ExtMesh(shape, bRadius),
+	bevelCylinders(nullptr),
+	bevelBoundingCylinders(nullptr),
+	bevelBVHArrayNodes(nullptr)
+{
+	// Triangles and per-vertex arrays are already indexed by the Shape's
+	// canonical (global) vertex indices: no compaction, no vertex map
+	// (nullopt = identity), mappedVertices stays empty and the accessors
+	// read the Shape's buffer directly
+	InitGlobal(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+}
+
+void ExtTriangleMesh::InitGlobal(
+	NormalBuffer&& meshNormals,
+	std::optional<ExtMeshProp<UV>> meshUVs,
+	std::optional<ExtMeshProp<Spectrum>> meshCols,
+	std::optional<ExtMeshProp<float>> meshAlphas
+) {
+	InitProps(std::move(meshNormals), meshUVs, meshCols, meshAlphas);
+	vertexMap.reset();
+	Preprocess();
+}
+
 void ExtTriangleMesh::InitProps(
 	NormalBuffer&& meshNormals,
 	std::optional<ExtMeshProp<UV>> meshUVs,
@@ -312,10 +347,15 @@ static void CompactProp(ExtMeshProp<T> &prop, const std::vector<u_int> &map) {
 }
 
 void ExtTriangleMesh::RebuildMappedVertices() {
-	mappedVertices.Allocate(vertexMap.size());
+	if (!vertexMap) {
+		// No map (global data): the accessors fall back to the Shape's buffer
+		mappedVertices = VertexBuffer();
+		return;
+	}
+	mappedVertices.Allocate(vertexMap->size());
 	const auto shapeVerts = GetShape().GetVertices();
-	for (size_t i = 0; i < vertexMap.size(); ++i)
-		mappedVertices[i] = shapeVerts[vertexMap[i]];
+	for (size_t i = 0; i < vertexMap->size(); ++i)
+		mappedVertices[i] = shapeVerts[(*vertexMap)[i]];
 }
 
 void ExtTriangleMesh::CompactVertexData() {
@@ -329,13 +369,13 @@ void ExtTriangleMesh::CompactVertexData() {
 			used[tri.v[c]] = true;
 
 	// Build the local->global vertex map (always, even when identity)
-	vertexMap.clear();
-	vertexMap.reserve(total);
+	std::vector<u_int> map;
+	map.reserve(total);
 	std::vector<u_int> globalToLocal(total, std::numeric_limits<u_int>::max());
 	for (size_t g = 0; g < total; ++g) {
 		if (used[g]) {
-			globalToLocal[g] = (u_int)vertexMap.size();
-			vertexMap.push_back((u_int)g);
+			globalToLocal[g] = (u_int)map.size();
+			map.push_back((u_int)g);
 		}
 	}
 
@@ -344,24 +384,26 @@ void ExtTriangleMesh::CompactVertexData() {
 		for (u_int c = 0; c < 3; ++c)
 			tri.v[c] = globalToLocal[tri.v[c]];
 
+	vertexMap = std::move(map);
+
 	// Compact the positions
-	const size_t n = vertexMap.size();
+	const size_t n = vertexMap->size();
 	VertexBuffer mv(n);
 	for (size_t l = 0; l < n; ++l)
-		mv[l] = shapeVerts[vertexMap[l]];
+		mv[l] = shapeVerts[(*vertexMap)[l]];
 	mappedVertices = std::move(mv);
 
 	// Compact the per-vertex attribute arrays through the map
 	if (normals) {
 		NormalBuffer nn(n);
 		for (size_t l = 0; l < n; ++l)
-			nn[l] = normals[vertexMap[l]];
+			nn[l] = normals[(*vertexMap)[l]];
 		normals = std::move(nn);
 	}
-	CompactProp(uvs, vertexMap);
-	CompactProp(cols, vertexMap);
-	CompactProp(alphas, vertexMap);
-	CompactProp(vertAOV, vertexMap);
+	CompactProp(uvs, *vertexMap);
+	CompactProp(cols, *vertexMap);
+	CompactProp(alphas, *vertexMap);
+	CompactProp(vertAOV, *vertexMap);
 	// triAOV is per-triangle: not touched
 
 	// The base-class area cache was computed on the full buffer: refresh it
