@@ -23,6 +23,7 @@
 #define	_LUXRAYS_PROPERTIES_H
 
 #include <map>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <istream>
@@ -853,7 +854,11 @@ public:
 private:
 	// This vector is used, among other things, to keep track of the insertion order
 	std::vector<std::string> names;
-	std::map<std::string, PropertyUPtr> props;
+	// Hash map for O(1) name lookups: every order-sensitive operation iterates
+	// the `names` vector, so the map itself doesn't need to be ordered (scene
+	// parsing does millions of lookups with long "scene.objects.<name>..." keys,
+	// where std::map's O(log n) long-string compares dominate)
+	std::unordered_map<std::string, PropertyUPtr> props;
 
 	// For concurrent access (bake engine, for instance)
 	mutable std::recursive_mutex mtx;
