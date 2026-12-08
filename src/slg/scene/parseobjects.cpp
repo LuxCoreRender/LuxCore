@@ -16,6 +16,8 @@
  * limitations under the License.                                          *
  ***************************************************************************/
 
+#include <string_view>
+
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
 
@@ -31,6 +33,37 @@ namespace slg {
 atomic<u_int> defaultObjectIDIndex(0);
 }
 
+// Reusable key buffer for property lookups: building "base + suffix" into a
+// pre-reserved std::string avoids one heap allocation per lookup (property
+// keys are ~50-70 chars, above SSO). One instance per loop iteration / per
+// function call, so the parallel parse phase gives each thread its own.
+struct SuffixKey {
+	std::string buf;
+	void Reserve(const std::string &base, size_t maxSuffix) {
+		buf.reserve(base.size() + maxSuffix);
+	}
+	const std::string &operator()(const std::string &base, const char *suffix) {
+		buf.assign(base);
+		buf.append(suffix);
+		return buf;
+	}
+};
+
+// std::string_view version of Property::ExtractField (which boost::split-
+// allocates a whole vector per call); empty view when the field doesn't exist.
+static std::string_view ExtractFieldView(const std::string_view name, const unsigned int index) {
+	size_t start = 0;
+	for (unsigned int i = 0; i < index; ++i) {
+		const size_t dot = name.find('.', start);
+		if (dot == std::string_view::npos)
+			return {};
+		start = dot + 1;
+	}
+	const size_t dot = name.find('.', start);
+	return name.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start);
+}
+
+
 void Scene::ParseObjects(const Properties &props) {
 	std::vector<string> objKeys = props.GetAllUniqueSubNames("scene.objects");
 	if (objKeys.size() == 0) {
@@ -41,8 +74,7 @@ void Scene::ParseObjects(const Properties &props) {
 	// Validate the names serially first, so the reported error is the same
 	// as in the serial version
 	for(const string &key: objKeys) {
-		const string objName = Property::ExtractField(key, 2);
-		if (objName == "")
+		if (ExtractFieldView(key, 2).empty())
 			throw runtime_error("Syntax error in " + key);
 	}
 
@@ -52,14 +84,16 @@ void Scene::ParseObjects(const Properties &props) {
 	// delete the old object's triangle lights). If any such object exists,
 	// keep the fully serial path to preserve those semantics exactly.
 	bool serialPath = false;
+	SuffixKey skey;
 	for(const string &key: objKeys) {
 		const string objName = Property::ExtractField(key, 2);
 		const string propName = "scene.objects." + objName;
+		skey.Reserve(propName, 24);
 		if (objDefs.IsSceneObjectDefined(objName) ||
-				props.IsDefined(propName + ".ply") ||
-				props.IsDefined(propName + ".vertices") ||
-				props.IsDefined(propName + ".bake.combined.file") ||
-				props.IsDefined(propName + ".bake.lightmap.file"))
+				props.IsDefined(skey(propName, ".ply")) ||
+				props.IsDefined(skey(propName, ".vertices")) ||
+				props.IsDefined(skey(propName, ".bake.combined.file")) ||
+				props.IsDefined(skey(propName, ".bake.lightmap.file")))
 			serialPath = true;
 	}
 
@@ -185,9 +219,11 @@ static T PropGet(const Properties &props, const std::string &name, const T &defa
 
 Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, const string &objName, const Properties &props) {
 	const string propName = "scene.objects." + objName;
+	SuffixKey skey;
+	skey.Reserve(propName, 32);
 
 	// Extract the material name
-	const string matName = PropGet(props, propName + ".material", string(""));
+	const string matName = PropGet(props, skey(propName, ".material"), string(""));
 	if (matName == "")
 		throw runtime_error("Syntax error in object material reference: " + objName);
 
@@ -201,9 +237,9 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 
 	// Get the mesh
 	string shapeName;
-	if (PropDefined(props, propName + ".ply")) {
+	if (PropDefined(props, skey(propName, ".ply"))) {
 		// For compatibility with the past SDL syntax
-		shapeName = PropGet(props, propName + ".ply", string(""));
+		shapeName = PropGet(props, skey(propName, ".ply"), string(""));
 
 		if (!extMeshCache.IsExtMeshDefined(shapeName)) {
 			// It is a mesh to define
@@ -214,13 +250,13 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 			mesh.SetShapeName(shapeName);
 			shape->SetName(shapeName);
 
-			const Matrix4x4 mat = PropGet(props, propName + ".appliedtransformation", Matrix4x4::MAT_IDENTITY);
+			const Matrix4x4 mat = PropGet(props, skey(propName, ".appliedtransformation"), Matrix4x4::MAT_IDENTITY);
 			mesh.SetLocal2World(Transform(mat));
 
 			DefineShape(std::move(shape));
 			DefineMesh(std::move(meshes[0]));
 		}
-	} else if (PropDefined(props, propName + ".vertices")) {
+	} else if (PropDefined(props, skey(propName, ".vertices"))) {
 		// For compatibility with the past SDL syntax
 		shapeName = "InlinedMesh-" + objName;
 
@@ -235,8 +271,8 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 			DefineShape(std::move(shape));
 			DefineMesh(std::move(meshes[0]));
 		}
-	} else if (PropDefined(props, propName + ".shape")) {
-		shapeName = PropGet(props, propName + ".shape", string(""));
+	} else if (PropDefined(props, skey(propName, ".shape"))) {
+		shapeName = PropGet(props, skey(propName, ".shape"), string(""));
 
 		if (!extMeshCache.IsExtMeshDefined(shapeName))
 			throw runtime_error("Unknown shape: " + shapeName);
@@ -244,7 +280,7 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 		throw runtime_error("Missing shape in object definition: " + objName);
 
 	// Check if I have to use a motion mesh, instance mesh or normal mesh
-	if (PropDefined(props, propName + ".motion.0.time")) {
+	if (PropDefined(props, skey(propName, ".motion.0.time"))) {
 		// Build the motion system
 		vector<float> times;
 		vector<Transform> transforms;
@@ -279,8 +315,8 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 			throw runtime_error("Wrong mesh type in Scene::ParseObjectDefinition(): " + shapeName);
 		}
 		p.meshName = motionShapeName;
-	} else if (PropDefined(props, propName + ".transformation")) {
-		const Matrix4x4 mat = PropGet(props, propName + ".transformation", Matrix4x4::MAT_IDENTITY);
+	} else if (PropDefined(props, skey(propName, ".transformation"))) {
+		const Matrix4x4 mat = PropGet(props, skey(propName, ".transformation"), Matrix4x4::MAT_IDENTITY);
 
 		const string InstanceShapeName = "InstanceMesh-" + objName;
 		auto &baseMesh = extMeshCache.GetExtMesh(shapeName);
@@ -297,14 +333,16 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 		p.meshName = shapeName;
 	}
 
-	p.objID = PropGet(props, propName + ".id", defaultObjID);
-	p.cameraInvisible = PropGet(props, propName + ".camerainvisible", false);
+	p.objID = PropGet(props, skey(propName, ".id"), defaultObjID);
+	p.cameraInvisible = PropGet(props, skey(propName, ".camerainvisible"), false);
 
 	return p;
 }
 
 SceneObjectUPtr Scene::DefineParsedObject(PendingObject &p, const Properties &props) {
 	const string propName = "scene.objects." + p.objName;
+	SuffixKey skey;
+	skey.Reserve(propName, 32);
 
 	// Insert the pending instance/motion mesh into the cache (serial), else
 	// just reference the existing mesh
@@ -316,26 +354,26 @@ SceneObjectUPtr Scene::DefineParsedObject(PendingObject &p, const Properties &pr
 	auto scnObj = std::make_unique<SceneObject>(mesh, *p.mat, p.objID, p.cameraInvisible);
 	scnObj->SetName(p.objName);
 
-	if (PropDefined(props, propName + ".bake.combined.file")) {
-		ImageMapUPtr imgMap = ImageMap::FromProperties(props, propName + ".bake.combined");
+	if (PropDefined(props, skey(propName, ".bake.combined.file"))) {
+		ImageMapUPtr imgMap = ImageMap::FromProperties(props, skey(propName, ".bake.combined"));
 
 		// Add the image map to the cache
 		const string name ="LUXCORE_BAKEMAP_COMBINED_" + propName;
 		imgMap->SetName(name);
 		imgMapCache.DefineImageMap(std::move(imgMap));
 
-		const u_int uvIndex = Clamp(PropGet(props, propName + ".bake.combined.uvindex", 0u), 0u, EXTMESH_MAX_DATA_COUNT);
+		const u_int uvIndex = Clamp(PropGet(props, skey(propName, ".bake.combined.uvindex"), 0u), 0u, EXTMESH_MAX_DATA_COUNT);
 
 		scnObj->SetBakeMap(*imgMap, COMBINED, uvIndex);
-	} else if (PropDefined(props, propName + ".bake.lightmap.file")) {
-		auto imgMap = ImageMap::FromProperties(props, propName + ".bake.lightmap");
+	} else if (PropDefined(props, skey(propName, ".bake.lightmap.file"))) {
+		auto imgMap = ImageMap::FromProperties(props, skey(propName, ".bake.lightmap"));
 
 		// Add the image map to the cache
 		const string name ="LUXCORE_BAKEMAP_LIGHTMAP_" + propName;
 		imgMap->SetName(name);
 		auto& ref = imgMapCache.DefineImageMap(std::move(imgMap));
 
-		const u_int uvIndex = Clamp(PropGet(props, propName + ".bake.lightmap.uvindex", 0u), 0u, EXTMESH_MAX_DATA_COUNT);
+		const u_int uvIndex = Clamp(PropGet(props, skey(propName, ".bake.lightmap.uvindex"), 0u), 0u, EXTMESH_MAX_DATA_COUNT);
 
 		scnObj->SetBakeMap(ref, LIGHTMAP, uvIndex);
 	}
