@@ -573,10 +573,9 @@ luxrays::ShapeUPtr RecreateMesh(
 
 	// The source may be a compact view (local indices + vertex map): the
 	// welded data is in canonical indices, so translate through the map
-	const auto &smap = srcMesh.GetVertexMap();  // local -> canonical
 	std::vector<size_t> canonToLocal(srcMesh.GetShape().GetVertices().Count(), 0);
-	for (size_t l = 0; l < smap.size(); ++l)
-		canonToLocal[smap[l]] = l;
+	for (size_t l = 0; l < srcMesh.GetTotalVertexCount(); ++l)
+		canonToLocal[srcMesh.MapLocalToGlobal(l)] = l;
 
 	// Allocate mesh data structures
 	// Points: share the welded buffer
@@ -741,9 +740,9 @@ luxrays::ShapeUPtr RecreateMesh(
 			for (size_t i = r.begin(); i != r.end(); ++i) {
 				const auto& oldTriangle = oldTriangles[i];
 				auto newTriangle = luxrays::Triangle(
-					pointMap[smap[oldTriangle.v[0]]],
-					pointMap[smap[oldTriangle.v[1]]],
-					pointMap[smap[oldTriangle.v[2]]]
+					pointMap[srcMesh.MapLocalToGlobal(oldTriangle.v[0])],
+					pointMap[srcMesh.MapLocalToGlobal(oldTriangle.v[1])],
+					pointMap[srcMesh.MapLocalToGlobal(oldTriangle.v[2])]
 				);
 				newTriangles[i] = newTriangle;
 			}

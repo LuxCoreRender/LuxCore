@@ -177,17 +177,34 @@ ExtTriangleMeshUPtr MakeGlobalView(
 	// view); the mapped positions are private to the view
 	NormalBuffer normals = mesh.GetNormals();  // copy shares the storage
 
-	auto view = std::make_unique<ExtTriangleMesh>(
-		shape,  // the view shares the Shape's canonical vertex buffer
-		std::move(tris),
-		std::move(normals),
-		mesh.GetAllUVs(),
-		mesh.GetAllColors(),
-		mesh.GetAllAlphas(),
-		mesh.GetBevelRadius(),
-		ExtTriangleMesh::LocalDataTag(),
-		std::vector<u_int>(mesh.GetVertexMap())
-	);
+	// A mesh with a vertex map gets a local view (LocalDataTag + map copy); a
+	// global mesh (nullopt map) gets a view keeping canonical indices on the
+	// shape (GlobalDataTag, identity)
+	std::unique_ptr<ExtTriangleMesh> view;
+	if (mesh.HasVertexMap()) {
+		view = std::make_unique<ExtTriangleMesh>(
+			shape,  // the view shares the Shape's canonical vertex buffer
+			std::move(tris),
+			std::move(normals),
+			mesh.GetAllUVs(),
+			mesh.GetAllColors(),
+			mesh.GetAllAlphas(),
+			mesh.GetBevelRadius(),
+			ExtTriangleMesh::LocalDataTag(),
+			std::vector<u_int>(*mesh.GetVertexMap())
+		);
+	} else {
+		view = std::make_unique<ExtTriangleMesh>(
+			shape,
+			std::move(tris),
+			std::move(normals),
+			mesh.GetAllUVs(),
+			mesh.GetAllColors(),
+			mesh.GetAllAlphas(),
+			mesh.GetBevelRadius(),
+			ExtTriangleMesh::GlobalDataTag()
+		);
+	}
 	view->SetName(mesh.GetName());
 	view->SetShapeName(mesh.GetShapeName());
 

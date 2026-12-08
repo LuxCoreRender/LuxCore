@@ -4209,9 +4209,8 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 						auto &cc = chunkCard[t];
 						for (size_t s = s0; s < s1; ++s) {
 							// The ORIGINAL submesh's map: local -> canonical
-							const auto &map = submeshes[indices[s]].get().GetVertexMap();
-							for (size_t l = 0; l < map.size(); ++l)
-								++cc[map[l]];
+							for (size_t l = 0; l < submeshes[indices[s]].get().GetTotalVertexCount(); ++l)
+								++cc[submeshes[indices[s]].get().MapLocalToGlobal(l)];
 						}
 					}
 				});
@@ -4334,12 +4333,11 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 				ExtTriangleMesh &view = *views[i];
 				const size_t g = groupIndex.at(view.GetVertexBuffer().Data());
 				const GroupProc &proc = procs[g];
-				const auto &viewMap = view.GetVertexMap();  // view-local -> old canonical
 
 				// Frozen mask in view-local indices
-				std::vector<char> frozenLocal(viewMap.size());
-				for (size_t l = 0; l < viewMap.size(); ++l)
-					frozenLocal[l] = proc.frozen[viewMap[l]];
+				std::vector<char> frozenLocal(view.GetTotalVertexCount());
+				for (size_t l = 0; l < view.GetTotalVertexCount(); ++l)
+					frozenLocal[l] = proc.frozen[view.MapLocalToGlobal(l)];
 
 				auto engine = std::make_unique<Simplify>(view);
 				engine->SetFrozenVertices(frozenLocal);
@@ -4348,9 +4346,9 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 				// preserveBorder protects the holes of the shape only, the
 				// island seams are interior (their points are frozen)
 				const std::vector<char> &rb = groupRealBorder[g];
-				std::vector<char> borderLocal(viewMap.size());
-				for (size_t l = 0; l < viewMap.size(); ++l)
-					borderLocal[l] = rb[viewMap[l]];
+				std::vector<char> borderLocal(view.GetTotalVertexCount());
+				for (size_t l = 0; l < view.GetTotalVertexCount(); ++l)
+					borderLocal[l] = rb[view.MapLocalToGlobal(l)];
 				engine->OverrideBorderMask(borderLocal);
 				engines[i] = std::move(engine);
 			}
@@ -4447,7 +4445,6 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 			for (size_t i = r.begin(); i < r.end(); ++i) {
 				ExtTriangleMesh &view = *views[i];
 				const GroupProc &proc = procs[groupIndex.at(view.GetVertexBuffer().Data())];
-				const auto &viewMap = view.GetVertexMap();  // view-local -> old canonical
 
 				std::vector<u_int> survivors;  // export-local -> view-local
 				ShapeUPtr subShape = engines[i]->ExportExtMesh(&survivors);
@@ -4458,7 +4455,7 @@ ShapeUPtr SimplifyShape2::ApplyToShape(
 				const size_t n = subMesh.GetTotalVertexCount();
 				std::vector<u_int> map(n);
 				for (size_t l = 0; l < n; ++l) {
-					const u_int oldCanonical = viewMap[survivors[l]];
+					const u_int oldCanonical = view.MapLocalToGlobal(survivors[l]);
 					map[l] = (u_int)proc.bufOffset + proc.oldToNew[oldCanonical];
 				}
 				auto mesh = MakeCompactView(subMesh, *result, map);
