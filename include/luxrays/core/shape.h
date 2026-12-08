@@ -119,6 +119,14 @@ public:
 	// (vertex normals, triangle normals, area, caches)
 	void ApplyTransform(const luxrays::Transform &trans);
 
+	// Keep an external buffer owner (e.g. a batch-wide owner of the flat
+	// numpy arrays wrapped non-owningly by this shape's submeshes) alive for
+	// the lifetime of the Shape. Safe because Mesh holds a const Shape&:
+	// no submesh can outlive this Shape, so non-owning wraps stay valid.
+	void AddExternalBufferOwner(std::shared_ptr<void> owner) {
+		externalBufferOwners.push_back(std::move(owner));
+	}
+
 	friend class boost::serialization::access;
 
 private:
@@ -128,6 +136,9 @@ private:
 	// submeshes itself: the links are rebuilt on load through AddSubmesh)
 	std::unordered_set<const luxrays::ExtTriangleMesh *> submeshSet;
 	std::vector<luxrays::ExtTriangleMeshUPtr> ownedMeshes;
+	// External buffer owners (runtime-only, not serialized): see
+	// AddExternalBufferOwner
+	std::vector<std::shared_ptr<void>> externalBufferOwners;
 	// Sub-shapes adopted through AddSubshape(ShapeUPtr&&), kept alive because
 	// their meshes hold a const reference to them
 	std::vector<luxrays::ShapeUPtr> ownedSubShapes;

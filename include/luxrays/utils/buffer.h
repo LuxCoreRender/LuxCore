@@ -106,7 +106,7 @@ public:
 
 	// True if the storage is shared with other Buffer objects:
 	// shared content must never be modified in place (use copy-on-write)
-	bool IsShared() const noexcept { return data.use_count() > 1; }
+	bool IsShared() const noexcept { return nonOwningExternal || data.use_count() > 1; }
 
 	// Wrap external memory without copying: the returned Buffer references
 	// ptr (count elements of TYPE). owner keeps the memory alive and is
@@ -129,10 +129,37 @@ public:
 		return b;
 	}
 
+	// Wrap external memory without taking ownership: no incref/decref on any
+	// shared control block (unlike WrapExternal, which captures `owner` and
+	// costs one atomic refcount op per copy — contended when thousands of
+	// submeshes wrap slices of the same batch array in parallel). The caller
+	// must guarantee the memory outlives the Buffer (e.g. the owning Shape
+	// owns the batch owner). IsShared() reports true for such buffers, so
+	// copy-on-write checks never modify the external memory in place.
+	static Buffer WrapExternalNonOwning(void *ptr, std::size_t count) {
+		Buffer b;
+		b.data = std::shared_ptr<std::byte[]>(
+			static_cast<std::byte*>(ptr),
+			[](std::byte *) mutable { /* non-owning: nothing to release */ }
+		);
+		b.nonOwningExternal = true;
+		b.effectiveSize = count * sizeof(TYPE);
+		b.totalSize = b.effectiveSize;  // no pad
+		b.asType = std::span<TYPE>(static_cast<TYPE *>(ptr), count);
+		b.asSubType = std::span<SUBTYPE>(
+			static_cast<SUBTYPE *>(ptr),
+			b.effectiveSize / sizeof(SUBTYPE)
+		);
+		return b;
+	}
+
 
 private:
 	// Underlying storage (shared, to allow Buffer::Share)
 	std::shared_ptr<std::byte[]> data;
+	// True when data wraps external memory without owning it (see
+	// WrapExternalNonOwning): forces IsShared() so copy-on-write applies
+	bool nonOwningExternal = false;
 	static constexpr std::array pad{PAD};
 
 	// Sizes (in bytes)
