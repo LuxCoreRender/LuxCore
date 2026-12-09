@@ -90,7 +90,9 @@ void TriangleMesh::Preprocess() {
 	// Compute mesh area
 	float local_area = 0.f;
 
-	#pragma omp parallel for reduction(+:local_area)
+	// Spawning an OMP team per small mesh (e.g. thousands of tiny submeshes)
+	// costs far more than the serial loop
+	#pragma omp parallel for reduction(+:local_area) if (tris.Count() > 4096)
 	for (int i = 0; i < static_cast<int>(tris.Count()); ++i)
 		local_area += tris[i].Area(GetVertices());
 

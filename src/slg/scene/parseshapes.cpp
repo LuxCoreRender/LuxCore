@@ -630,10 +630,10 @@ luxrays::ShapeUPtr CreateShapeModifier(
 				const size_t offset = offsets[i];
 				// Compose the submesh's own map (into its sub-shape buffer) with
 				// the buffer offset -> a map into the result Shape's buffer
-				const std::vector<u_int> &ownMap = srcMesh.GetVertexMap();
-				std::vector<u_int> map(ownMap.size());
-				for (size_t l = 0; l < ownMap.size(); ++l)
-					map[l] = ownMap[l] + (u_int)offset;
+				const size_t ownN = srcMesh.GetTotalVertexCount();
+				std::vector<u_int> map(ownN);
+				for (size_t l = 0; l < ownN; ++l)
+					map[l] = srcMesh.MapLocalToGlobal((u_int)l) + (u_int)offset;
 				// Rebuild the submesh on the result Shape (compacted)
 				auto mesh = MakeCompactView(srcMesh, *result, map, (u_int)offset);
 				mesh->SetName(single ? shapeName : shapeName + "i" + ToString(i));

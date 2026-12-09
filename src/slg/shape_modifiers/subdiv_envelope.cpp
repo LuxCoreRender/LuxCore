@@ -66,11 +66,10 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 		const auto srcTris = m->GetTriangles();
 		// Views keep local triangle indices: remap to canonical through the
 		// view's vertex map
-		const auto &smap = m->GetVertexMap();
 		for (size_t i = 0; i < srcTris.size(); ++i) {
 			auto t = srcTris[i];
 			for (u_int c = 0; c < 3; ++c)
-				t.v[c] = smap[t.v[c]];
+				t.v[c] = m->MapLocalToGlobal(t.v[c]);
 			tris[offset + i] = t;
 		}
 
@@ -157,11 +156,10 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 		if (!m->HasNormals())
 			continue;
 		const auto n = m->GetNormals();
-		const auto &smap = m->GetVertexMap();
 		if (!normals)
 			normals.Allocate(numPoints);
-		for (size_t l = 0; l < smap.size(); ++l) {
-			const u_int c = smap[l];
+		for (size_t l = 0; l < m->GetTotalVertexCount(); ++l) {
+			const u_int c = m->MapLocalToGlobal(l);
 			if (normals[c].LengthSquared() == 0.f && n[l].LengthSquared() > 0.f)
 				normals[c] = n[l];
 		}
@@ -173,7 +171,6 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 	luxrays::ExtMeshProp<float> alphas;
 	for (u_int l = 0; l < EXTMESH_MAX_DATA_COUNT; ++l) {
 		for (const auto *m : siblings) {
-			const auto &smap = m->GetVertexMap();
 			if (m->HasUVs(l)) {
 				const auto layer = m->GetAllUVs().GetLayer(l);
 				if (!uvs.LayerHasValues(l)) {
@@ -181,8 +178,8 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 					uvs.SetLayer(l, std::shared_ptr<luxrays::UV[]>(merged), numPoints);
 				}
 				auto cur = uvs.GetLayer(l);
-				for (size_t li = 0; li < smap.size(); ++li) {
-					const u_int c = smap[li];
+				for (size_t li = 0; li < m->GetTotalVertexCount(); ++li) {
+					const u_int c = m->MapLocalToGlobal(li);
 					if (cur[c].u == 0.f && cur[c].v == 0.f && (layer[li].u != 0.f || layer[li].v != 0.f))
 						cur[c] = layer[li];
 				}
@@ -194,8 +191,8 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 					cols.SetLayer(l, std::shared_ptr<luxrays::Spectrum[]>(merged), numPoints);
 				}
 				auto cur = cols.GetLayer(l);
-				for (size_t li = 0; li < smap.size(); ++li) {
-					const u_int c = smap[li];
+				for (size_t li = 0; li < m->GetTotalVertexCount(); ++li) {
+					const u_int c = m->MapLocalToGlobal(li);
 					if (cur[c].Black() && !layer[li].Black())
 						cur[c] = layer[li];
 				}
@@ -207,8 +204,8 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 					alphas.SetLayer(l, std::shared_ptr<float[]>(merged), numPoints);
 				}
 				auto cur = alphas.GetLayer(l);
-				for (size_t li = 0; li < smap.size(); ++li) {
-					const u_int c = smap[li];
+				for (size_t li = 0; li < m->GetTotalVertexCount(); ++li) {
+					const u_int c = m->MapLocalToGlobal(li);
 					if (cur[c] == 0.f && layer[li] != 0.f)
 						cur[c] = layer[li];
 				}
@@ -224,14 +221,13 @@ ExtTriangleMeshUPtr BuildEnvelopeFromMeshes(
 			if (!m->HasVertexAOV(l))
 				continue;
 			const auto layer = m->GetVertexAOVs(l);
-			const auto &smap = m->GetVertexMap();
 			if (!vertAOVs.LayerHasValues(l)) {
 				auto merged = std::make_shared<float[]>(numPoints);
 				vertAOVs.SetLayer(l, merged, numPoints);
 			}
 			auto cur = vertAOVs.GetLayer(l);
-			for (size_t li = 0; li < smap.size(); ++li) {
-				const u_int c = smap[li];
+			for (size_t li = 0; li < m->GetTotalVertexCount(); ++li) {
+				const u_int c = m->MapLocalToGlobal(li);
 				if (cur[c] == 0.f && layer[li] != 0.f)
 					cur[c] = layer[li];
 			}

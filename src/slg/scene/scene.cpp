@@ -282,24 +282,31 @@ void Scene::RegisterMeshShape(ExtTriangleMesh &mesh) {
 	assert(not shapeName.empty());
 	assert(shapeDefs.IsShapeDefined(shapeName));
 
-	// A registered mesh never owns its points directly: it always carries a
-	// vertex map into the Shape's canonical buffer, and every mapped index
+	// A registered mesh never owns its points directly: its indices address
+	// the Shape's canonical buffer, either through a vertex map (compacted
+	// mesh) or directly (global mesh, nullopt map = identity); every index
 	// must be in range of that buffer
 	Shape &shape = shapeDefs.GetShape(shapeName);
-	if (!mesh.HasVertexMap() && mesh.GetTotalTriangleCount() > 0)
-		throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
-			+ "' has no vertex map (a mesh never owns its points directly)");
-	const std::vector<u_int> &vertexMap = mesh.GetVertexMap();
 	const size_t shapeVertCount = shape.GetVertices().Count();
-	for (const u_int g : vertexMap)
-		if (g >= shapeVertCount)
-			throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
-				+ "' vertex map index " + ToString(g) + " out of range of shape '"
-				+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
-	// Avoid double registration when a mesh is redefined
-	for (auto &sm : shape.GetSubmeshes())
-		if (&sm.get() == &mesh)
-			return;
+	if (mesh.HasVertexMap()) {
+		for (const u_int g : *mesh.GetVertexMap())
+			if (g >= shapeVertCount)
+				throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+					+ "' vertex map index " + ToString(g) + " out of range of shape '"
+					+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
+	} else if (mesh.GetTotalTriangleCount() > 0) {
+		for (const Triangle &t : mesh.GetTriangles())
+			for (u_int c = 0; c < 3; ++c)
+				if (t.v[c] >= shapeVertCount)
+					throw runtime_error("Scene::RegisterMeshShape: mesh '" + mesh.GetName()
+						+ "' triangle index " + ToString(t.v[c]) + " out of range of shape '"
+						+ shapeName + "' buffer (" + ToString(shapeVertCount) + " vertices)");
+	}
+	// Avoid double registration when a mesh is redefined (O(1) membership
+	// test: a linear scan here is O(submesh count) per registered mesh,
+	// i.e. O(n^2) when a shape groups hundreds of thousands of submeshes)
+	if (shape.HasSubmesh(mesh))
+		return;
 	shape.AddSubmesh(mesh);
 }
 
@@ -345,6 +352,42 @@ Scene::ReturnType<ExtTriangleMesh> Scene::DefineMesh(ExtTriangleMeshUPtr&& mesh)
 	auto oldDerivedPtr = dynamic_uptr_cast<ExtTriangleMesh>(std::move(oldMeshPtr));
 
 	return std::make_tuple(std::ref(newDerivedRef), std::move(oldDerivedPtr));
+}
+
+void Scene::DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes) {
+	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
+
+	// Reserve up front so the inserts below don't reallocate while growing
+	// to hundreds of thousands of entries
+	extMeshCache.Reserve(extMeshCache.GetSize() + meshes.size());
+	// Sort once so the defined-checks below are binary searches; then split
+	// redefinitions (rare) from fresh meshes
+	extMeshCache.FinalizeBulk();
+	std::vector<ExtTriangleMeshUPtr> redefined;
+	std::vector<ExtTriangleMeshUPtr> fresh;
+	fresh.reserve(meshes.size());
+	for (auto &mesh : meshes) {
+		if (extMeshCache.IsExtMeshDefined(mesh->GetName()))
+			redefined.push_back(std::move(mesh));
+		else
+			fresh.push_back(std::move(mesh));
+	}
+	// Fresh meshes: bulk append of (hash, index) pairs + shape registration;
+	// the index vectors are sorted once at the end. No name lookups happen
+	// during the append loop (only index-based access), so the dirty flag
+	// doesn't trigger re-sorts.
+	for (auto &mesh : fresh) {
+		const std::string meshName = mesh->GetName();  // copy: mesh is moved below
+		const u_int index = extMeshCache.DefineExtMeshNew(meshName, std::move(mesh));
+		if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&extMeshCache.GetExtMesh(index)))
+			RegisterMeshShape(*triMesh);
+	}
+	extMeshCache.FinalizeBulk();
+	// Redefinitions: full single-mesh path (the recursive lock is a no-op on
+	// this thread); it also handles cache invalidation
+	for (auto &mesh : redefined)
+		std::ignore = DefineMesh(std::move(mesh));
+	editActions.AddAction(GEOMETRY_EDIT);
 }
 
 Scene::ReturnType<ExtInstanceTriangleMesh>

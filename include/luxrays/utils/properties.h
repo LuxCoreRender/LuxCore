@@ -23,6 +23,7 @@
 #define	_LUXRAYS_PROPERTIES_H
 
 #include <map>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <istream>
@@ -30,6 +31,7 @@
 #include <stdexcept>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <variant>
 
 #include "luxrays/usings.h"
@@ -621,6 +623,35 @@ public:
 	 */
 	Properties &Set(const Properties &props, const std::string &prefix);
 	/*!
+	 * \brief Bulk-set of per-object properties in a single locked pass.
+	 *
+	 * Defines, for each name in \a objNames, the properties
+	 * "<prefix><name>.shape", "<prefix><name>.material",
+	 * "<prefix><name>.camerainvisible" and optionally
+	 * "<prefix><name>.id" and "<prefix><name>.transformation".
+	 * One call instead of one Set() per property: the per-call cost
+	 * dominates when exporting objects made of hundreds of thousands
+	 * of submesh parts.
+	 *
+	 * \param prefix is prepended to each object name (e.g. "scene.objects.").
+	 * \param objNames are the object names (parallel to shapes/materials).
+	 * \param shapes are the per-object shape names.
+	 * \param materials are the per-object material names.
+	 * \param camerainvisible is the value set for all the objects.
+	 * \param ids is either empty or one object id per name.
+	 * \param transformation is either empty, a single 16-float matrix applied
+	 *        to all the objects, or 16 floats per name.
+	 *
+	 * \return a reference to the modified properties.
+	 */
+	Properties &SetObjects(const std::string &prefix,
+			std::span<const std::string> objNames,
+			std::span<const std::string> shapes,
+			std::span<const std::string> materials,
+			bool camerainvisible,
+			std::span<const long long> ids = {},
+			std::span<const float> transformation = {});
+	/*!
 	 * \brief Sets the list of Property coming from a stream.
 	 * 
 	 * \param stream is the input stream to read.
@@ -779,6 +810,17 @@ public:
 	 */
 	bool IsDefined(const std::string &propName) const;
 
+	// Lock-free read accessors: safe only while no thread is writing this
+	// Properties object (e.g. parsing scene objects in parallel from a const
+	// Properties). Unlike Get()/IsDefined() they neither lock mtx nor clone.
+	bool IsDefinedPtr(const std::string &propName) const {
+		return props.find(propName) != props.end();
+	}
+	const Property *GetPtr(const std::string &propName) const {
+		auto it = props.find(propName);
+		return it == props.end() ? nullptr : it->second.get();
+	}
+
 	/*!
 	 * \brief Deletes a Property with the given name.
 	 *
@@ -812,7 +854,11 @@ public:
 private:
 	// This vector is used, among other things, to keep track of the insertion order
 	std::vector<std::string> names;
-	std::map<std::string, PropertyUPtr> props;
+	// Hash map for O(1) name lookups: every order-sensitive operation iterates
+	// the `names` vector, so the map itself doesn't need to be ordered (scene
+	// parsing does millions of lookups with long "scene.objects.<name>..." keys,
+	// where std::map's O(log n) long-string compares dominate)
+	std::unordered_map<std::string, PropertyUPtr> props;
 
 	// For concurrent access (bake engine, for instance)
 	mutable std::recursive_mutex mtx;

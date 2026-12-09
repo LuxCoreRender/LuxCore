@@ -151,6 +151,12 @@ public:
 
 	ReturnType<ExtMotionTriangleMesh> DefineMesh(ExtMotionTriangleMeshUPtr&& mesh);
 
+	// Batch version of DefineMesh(ExtTriangleMeshUPtr&&) for bulk definition
+	// (e.g. Scene.DefineShapeExt): one lock, one cache Reserve, one edit flag
+	// for the whole batch instead of one per mesh. Redefinition of an
+	// already-defined name falls back to the full single-mesh path.
+	void DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes);
+
 	// Serializes mesh definition/AOV mutations (DefineMesh*, SetMesh*AOV,
 	// DeleteUnreferencedMeshes) so that pyluxcore can call them concurrently
 	// from worker threads (the pyluxcore bindings release the GIL around the
@@ -233,6 +239,42 @@ public:
 			const luxrays::Transform &trans, const u_int dstObjID);
 	void DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
 			const luxrays::MotionSystem &ms, const u_int dstObjID);
+	// Batch version: duplicates srcObjName count times (dst names are
+	// dstObjNamePrefix + index). The source object lookup and mesh type
+	// resolution are hoisted out of the per-instance loop, and each new
+	// instance mesh reference is taken from DefineMesh's return value
+	// instead of a second cache lookup (one name hash per instance instead
+	// of several)
+	void DuplicateObjects(const std::string &srcObjName, const std::string &dstObjNamePrefix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Variant taking the source object and base mesh already resolved (by
+	// the caller, before any appends): avoids a by-name cache lookup per
+	// source while the index vectors' pending tails are growing
+	void DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
+			const std::string &dstObjNamePrefix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Batch-over-sources variant: resolves ALL source objects and their base
+	// meshes up front — while the cache index tails are still empty, so the
+	// lookups are pure binary searches instead of triggering an O(n) merge of
+	// the growing sorted prefix on every source — then duplicates each source
+	// via the reference-based overload. dst names are srcObjName + suffix +
+	// index. The caller (SceneImpl::DuplicateObjects) finalizes the caches
+	// once after the whole batch.
+	void DuplicateObjects(const std::vector<std::string> &srcObjNames,
+			const std::string &dstObjNameSuffix,
+			const u_int count, const float *transMats, const u_int *objectIDs);
+	// Preallocate the mesh/object caches for a duplication batch of n total
+	// new instances (must be called once before the DuplicateObjects loop,
+	// not per source object: the index maps rehash on reserve)
+	void ReserveDuplication(const size_t n) {
+		extMeshCache.Reserve(extMeshCache.GetSize() + n);
+		objDefs.Reserve(objDefs.GetSize() + n);
+	}
+	// Phase B of DuplicateObjects: inserts one pre-built duplicate instance
+	// into the mesh/object caches. Must be called with meshDefMtx held.
+	void InsertDuplicateInstance(SceneObject &srcObj, const uint64_t instHash,
+			const std::string &instName, ExtInstanceTriangleMeshUPtr &&instMesh,
+			const uint64_t dstHash, const std::string &dstName, SceneObjectUPtr &&dstObj);
 	void UpdateObjectMaterial(const std::string &objName, const std::string &matName);
 	void UpdateObjectTransformation(const std::string &objName, const luxrays::Transform &trans);
 
@@ -448,6 +490,25 @@ private:
 	// List the shapes of the scene (name, submesh count, and submesh names)
 	// to the log
 	void ListShapes();
+	// A parsed object definition, ready to be defined into the scene.
+	// ParseObjectDefinition() only READS the mesh/material caches (it never
+	// writes them), so it is safe to run in parallel; a pending instance or
+	// motion mesh is inserted into the mesh cache afterwards, serially, by
+	// DefineParsedObject().
+	struct PendingObject {
+		std::string objName;
+		Material *mat = nullptr;
+		std::string meshName;     // referenced mesh (plain .shape) or pending mesh name
+		ExtMeshUPtr pendingMesh;  // instance/motion mesh to define, if any
+		u_int objID = 0;
+		bool cameraInvisible = false;
+		// For plain-shape objects (no pendingMesh): the SceneObject is fully
+		// built in the parallel phase A, so the serial phase B only does the
+		// cache insert
+		SceneObjectUPtr scnObj;
+	};
+	PendingObject ParseObjectDefinition(const u_int defaultObjID, const std::string &objName, const luxrays::Properties &props);
+	SceneObjectUPtr DefineParsedObject(PendingObject &p, const luxrays::Properties &props);
 	SceneObjectUPtr CreateObject(const u_int defaultObjID, const std::string &objName, const luxrays::Properties &props);
 	LightSourceUPtr CreateLightSource(const std::string &lightName, const luxrays::Properties &props);
 
