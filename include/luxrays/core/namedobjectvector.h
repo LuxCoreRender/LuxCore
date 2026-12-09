@@ -83,6 +83,10 @@ public:
 	/// The caller must Reserve() beforehand. Returns the index of the
 	/// inserted object.
 	u_int DefineObjNew(const std::string &name, NamedObjectUPtr &&obj);
+	// Same as DefineObjNew but with a precomputed name hash (computed in
+	// parallel by the caller): skips the std::hash over the ~60-char key in
+	// the serial insert loop.
+	u_int DefineObjNewHashed(const uint64_t h, const std::string &name, NamedObjectUPtr &&obj);
 
 	/// Delete a named object from the container.
 	///

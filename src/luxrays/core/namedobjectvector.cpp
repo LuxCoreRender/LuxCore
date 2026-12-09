@@ -225,6 +225,16 @@ u_int NamedObjectVector::DefineObjNew(const std::string &name, NamedObjectUPtr &
 }
 
 
+u_int NamedObjectVector::DefineObjNewHashed(const uint64_t h, const std::string &name, NamedObjectUPtr &&obj) {
+	// Same as DefineObjNew, but the name hash was precomputed by the caller
+	std::unique_lock lock(indexMtx);
+	const u_int index = (u_int)objs.size();
+	objs.push_back(std::move(obj));
+	nameIndex.emplace_back(h, index);
+	ptrIndex.emplace_back(objs.back().get(), index);
+	return index;
+}
+
 bool NamedObjectVector::IsObjDefined(const string &name) const {
 	return FindName(name) != nullptr;
 }

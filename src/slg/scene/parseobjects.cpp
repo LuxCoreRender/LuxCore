@@ -16,10 +16,12 @@
  * limitations under the License.                                          *
  ***************************************************************************/
 
+#include <atomic>
 #include <string_view>
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_reduce.h>
 
 #include "slg/scene/scene.h"
 #include "luxrays/core/shape.h"
@@ -71,31 +73,41 @@ void Scene::ParseObjects(const Properties &props) {
 		return;
 	}
 
-	// Validate the names serially first, so the reported error is the same
-	// as in the serial version
-	for(const string &key: objKeys) {
-		if (ExtractFieldView(key, 2).empty())
-			throw runtime_error("Syntax error in " + key);
-	}
-
-	// Some object definitions mutate shared state inside CreateObject or
-	// depend on key order in the define phase (legacy inline meshes call
-	// DefineMesh, bake maps call ImageMapCache::DefineImageMap, redefinitions
-	// delete the old object's triangle lights). If any such object exists,
-	// keep the fully serial path to preserve those semantics exactly.
-	bool serialPath = false;
-	SuffixKey skey;
-	for(const string &key: objKeys) {
-		const string objName = Property::ExtractField(key, 2);
-		const string propName = "scene.objects." + objName;
-		skey.Reserve(propName, 24);
-		if (objDefs.IsSceneObjectDefined(objName) ||
-				props.IsDefined(skey(propName, ".ply")) ||
-				props.IsDefined(skey(propName, ".vertices")) ||
-				props.IsDefined(skey(propName, ".bake.combined.file")) ||
-				props.IsDefined(skey(propName, ".bake.lightmap.file")))
-			serialPath = true;
-	}
+	// Validate the names and detect the objects that need the fully serial
+	// path, in ONE parallel pass (props is not mutated during parse, so the
+	// lock-free IsDefinedPtr reads are safe). The first syntax error is
+	// reported after the loop, so the message stays deterministic.
+	// Objects that mutate shared state inside CreateObject or depend on key
+	// order in the define phase (legacy inline meshes call DefineMesh, bake
+	// maps call ImageMapCache::DefineImageMap, redefinitions delete the old
+	// object's triangle lights) must keep the serial path to preserve those
+	// semantics exactly.
+	std::atomic<bool> serialPath{false};
+	std::atomic<size_t> firstBadKey{(size_t)-1};
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, objKeys.size()),
+		[&](const tbb::blocked_range<size_t> &r) {
+			SuffixKey skey;
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				const string &key = objKeys[i];
+				const std::string_view objNameV = ExtractFieldView(key, 2);
+				if (objNameV.empty()) {
+					size_t expected = (size_t)-1;
+					firstBadKey.compare_exchange_strong(expected, i);
+					continue;
+				}
+				const string objName(objNameV);
+				const string propName = "scene.objects." + objName;
+				skey.Reserve(propName, 24);
+				if (objDefs.IsSceneObjectDefined(objName) ||
+						props.IsDefinedPtr(skey(propName, ".ply")) ||
+						props.IsDefinedPtr(skey(propName, ".vertices")) ||
+						props.IsDefinedPtr(skey(propName, ".bake.combined.file")) ||
+						props.IsDefinedPtr(skey(propName, ".bake.lightmap.file")))
+					serialPath = true;
+			}
+		});
+	if (firstBadKey.load() != (size_t)-1)
+		throw runtime_error("Syntax error in " + objKeys[firstBadKey.load()]);
 
 	double lastPrint = WallClockTime();
 	u_int objCount = 0;
@@ -122,17 +134,63 @@ void Scene::ParseObjects(const Properties &props) {
 		std::vector<PendingObject> pendings(objTotal);
 		tbb::parallel_for(tbb::blocked_range<size_t>(0, objTotal),
 			[&](const tbb::blocked_range<size_t> &r) {
-				for (size_t i = r.begin(); i < r.end(); ++i)
+				for (size_t i = r.begin(); i < r.end(); ++i) {
 					pendings[i] = ParseObjectDefinition(objIDs[i], Property::ExtractField(objKeys[i], 2), props);
+					// Plain-shape objects: resolve the mesh (shared-lock read,
+					// race-free) and build the SceneObject here, so the serial
+					// phase B only does the cache insert
+					if (!pendings[i].pendingMesh) {
+						auto &mesh = extMeshCache.GetExtMesh(pendings[i].meshName);
+						auto scnObj = std::make_unique<SceneObject>(
+							mesh, *pendings[i].mat, pendings[i].objID,
+							pendings[i].cameraInvisible);
+						scnObj->SetName(pendings[i].objName);
+						pendings[i].scnObj = std::move(scnObj);
+					}
+				}
 			});
-		// Phase B: define serially in the original key order, so object
-		// insertion order, harlequin IDs and triangle-light creation order
-		// are unchanged. Pending meshes are inserted into the mesh cache
-		// here (DefineParsedObject -> DefineMesh takes the lock per mesh).
+		// Phase B: prepare the per-object insert entries in parallel (name
+		// extraction + object handoff — pure per-item work), then insert
+		// serially in the original key order, so object insertion order,
+		// harlequin IDs and triangle-light creation order are unchanged.
+		// Plain-shape objects use the batch insert (DefineSceneObjectNew: no
+		// duplicate-check lookup — the pre-scan routed redefinitions to the
+		// serial path, so all names here are fresh); pending meshes are still
+		// defined here (DefineParsedObject -> DefineMesh takes the lock per
+		// mesh).
+		struct PendingInsert {
+			string objName;
+			uint64_t objNameHash = 0;
+			SceneObjectUPtr scnObj;  // set for plain-shape objects
+		};
+		// (indexed writes into a pre-sized vector: equivalent to a
+		// parallel_reduce with an ordered left join, but without requiring a
+		// copyable accumulator — PendingInsert holds a unique_ptr)
+		std::vector<PendingInsert> inserts(objTotal);
+		tbb::parallel_for(tbb::blocked_range<size_t>(0, objTotal),
+			[&](const tbb::blocked_range<size_t> &r) {
+				for (size_t i = r.begin(); i < r.end(); ++i) {
+					inserts[i].objName = Property::ExtractField(objKeys[i], 2);
+					// precompute the name hash in parallel: the serial
+					// insert loop must not hash the ~60-char key again
+					inserts[i].objNameHash = std::hash<std::string>{}(inserts[i].objName);
+					if (pendings[i].scnObj)
+						inserts[i].scnObj = std::move(pendings[i].scnObj);
+				}
+			});
 		for (size_t i = 0; i < objTotal; ++i) {
-			const string objName = Property::ExtractField(objKeys[i], 2);
-			auto scnObj = DefineParsedObject(pendings[i], props);
-			auto [obj, oldObjPtr] = objDefs.DefineSceneObject(std::move(scnObj));
+			const string &objName = inserts[i].objName;
+			SceneObjectUPtr scnObj;
+			u_int objIndex;
+			if (inserts[i].scnObj) {
+				scnObj = std::move(inserts[i].scnObj);
+				objIndex = objDefs.DefineSceneObjectNewHashed(inserts[i].objNameHash, objName, std::move(scnObj));
+			} else {
+				scnObj = DefineParsedObject(pendings[i], props);
+				auto [obj, oldObjPtr] = objDefs.DefineSceneObject(std::move(scnObj));
+				objIndex = objDefs.GetSceneObjectIndex(obj.GetName());
+			}
+			auto &obj = objDefs.GetSceneObject(objIndex);
 
 			// Check if it is a light source
 			auto& mat = obj.GetMaterial();
@@ -150,6 +208,9 @@ void Scene::ParseObjects(const Properties &props) {
 				lastPrint = now;
 			}
 		}
+		// Sort the object index once for the whole batch (the batch inserts
+		// above skipped the per-insert duplicate-check lookups)
+		objDefs.FinalizeBulk();
 	} else {
 		for(const string &key: objKeys) {
 			// Extract the object name
@@ -526,6 +587,7 @@ void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 	// in parallel. This is pure per-instance work (no shared state): the
 	// caches are only mutated in phase B below.
 	std::vector<std::string> dstNames(count), instNames(count);
+	std::vector<uint64_t> dstHashes(count), instHashes(count);
 	std::vector<ExtInstanceTriangleMeshUPtr> instMeshes(count);
 	std::vector<SceneObjectUPtr> dstObjs(count);
 	tbb::parallel_for(tbb::blocked_range<u_int>(0, count),
@@ -553,6 +615,8 @@ void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 				);
 				dstObj->SetName(dstObjName);
 
+				dstHashes[i] = std::hash<std::string>{}(dstObjName);
+				instHashes[i] = std::hash<std::string>{}(instanceShapeName);
 				dstNames[i] = std::move(dstObjName);
 				instNames[i] = std::move(instanceShapeName);
 				instMeshes[i] = std::move(iMesh);
@@ -566,11 +630,10 @@ void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 	{
 		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
 		for (u_int i = 0; i < count; ++i) {
-			const u_int meshIndex = extMeshCache.DefineExtMeshNew(
-				instNames[i], std::move(instMeshes[i]));
-			const u_int objIndex = objDefs.DefineSceneObjectNew(
-				dstNames[i], extMeshCache.GetExtMesh(meshIndex).GetName(),
-				std::move(dstObjs[i]));
+			const u_int meshIndex = extMeshCache.DefineExtMeshNewHashed(
+				instHashes[i], instNames[i], std::move(instMeshes[i]));
+			const u_int objIndex = objDefs.DefineSceneObjectNewHashed(
+				dstHashes[i], dstNames[i], std::move(dstObjs[i]));
 
 			// Check if it is a light source
 			if (isLightSource) {

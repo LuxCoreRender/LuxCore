@@ -51,6 +51,9 @@ public:
 	u_int DefineExtMeshNew(const std::string &name, ExtMeshUPtr &&mesh) {
 		return meshes.DefineObjNew(name, std::move(mesh));
 	}
+	u_int DefineExtMeshNewHashed(const uint64_t h, const std::string &name, ExtMeshUPtr &&mesh) {
+		return meshes.DefineObjNewHashed(h, name, std::move(mesh));
+	}
 	void SetMeshVertexAOV(const std::string &meshName,
 		const unsigned int index, std::span<float> data);
 	void SetMeshTriangleAOV(const std::string &meshName,
