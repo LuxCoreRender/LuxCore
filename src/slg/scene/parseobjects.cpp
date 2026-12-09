@@ -17,6 +17,7 @@
  ***************************************************************************/
 
 #include <atomic>
+#include <chrono>
 #include <string_view>
 
 #include <tbb/blocked_range.h>
@@ -554,6 +555,66 @@ void Scene::DuplicateObjects(const std::string &srcObjName, const std::string &d
 	DuplicateObjects(srcObj, baseMesh, dstObjNamePrefix, count, transMats, objectIDs);
 }
 
+// Builds one duplicate instance of srcObj (names, hashes, instance mesh,
+// scene object). Shared by the per-source and batch-over-sources overloads.
+static void BuildDuplicateInstance(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
+		const std::string &dstObjNamePrefix, const u_int inst,
+		const float *transMats, const u_int *objectIDs,
+		std::string &dstObjName, std::string &instShapeName,
+		uint64_t &dstHash, uint64_t &instHash,
+		ExtInstanceTriangleMeshUPtr &instMesh, SceneObjectUPtr &dstObj) {
+	const u_int srcObjID = srcObj.GetID();
+	auto &srcMat = srcObj.GetMaterial();
+	const bool camInvisible = srcObj.IsCameraInvisible();
+
+	// I have to transpose the matrix
+	const float *transMat = transMats + 16 * inst;
+	const Matrix4x4 mat(
+			transMat[0], transMat[4], transMat[8], transMat[12],
+			transMat[1], transMat[5], transMat[9], transMat[13],
+			transMat[2], transMat[6], transMat[10], transMat[14],
+			transMat[3], transMat[7], transMat[11], transMat[15]);
+	const Transform trans(mat);
+
+	const u_int objID = objectIDs ? objectIDs[inst] : 0xffffffff;
+
+	dstObjName = dstObjNamePrefix + ToString(inst);
+	instShapeName = "InstanceMesh-" + dstObjName;
+
+	auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(baseMesh, trans);
+	iMesh->SetName(instShapeName);
+	auto obj = std::make_unique<SceneObject>(
+			*iMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
+			camInvisible
+	);
+	obj->SetName(dstObjName);
+
+	dstHash = std::hash<std::string>{}(dstObjName);
+	instHash = std::hash<std::string>{}(instShapeName);
+	instMesh = std::move(iMesh);
+	dstObj = std::move(obj);
+}
+
+void Scene::InsertDuplicateInstance(SceneObject &srcObj, const uint64_t instHash,
+		const std::string &instName, ExtInstanceTriangleMeshUPtr &&instMesh,
+		const uint64_t dstHash, const std::string &dstName, SceneObjectUPtr &&dstObj) {
+	const u_int meshIndex = extMeshCache.DefineExtMeshNewHashed(
+			instHash, instName, std::move(instMesh));
+	const u_int objIndex = objDefs.DefineSceneObjectNewHashed(
+			dstHash, dstName, std::move(dstObj));
+
+	// Check if it is a light source
+	if (srcObj.GetMaterial().IsLightSource()) {
+		SceneObject &dstObjRef = objDefs.GetSceneObject(objIndex);
+		SDL_LOG(
+			"The " << dstObjRef.GetName() << " object is a light sources with "
+			<< dstObjRef.GetExtMesh().GetTotalTriangleCount() << " triangles"
+		);
+
+		objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
+	}
+}
+
 void Scene::DuplicateObjects(const std::vector<std::string> &srcObjNames,
 		const std::string &dstObjNameSuffix,
 		const u_int count, const float *transMats, const u_int *objectIDs) {
@@ -563,25 +624,67 @@ void Scene::DuplicateObjects(const std::vector<std::string> &srcObjNames,
 	// the append loop instead would make each lookup merge the pending tail
 	// into the growing sorted prefix (O(n) each) — quadratic over a batch of
 	// hundreds of thousands of sources.
-	std::vector<SceneObject *> srcObjs(srcObjNames.size());
-	std::vector<ExtTriangleMesh *> baseMeshes(srcObjNames.size());
-	for (size_t i = 0; i < srcObjNames.size(); ++i) {
+	const size_t srcCount = srcObjNames.size();
+	std::vector<SceneObject *> srcObjs(srcCount);
+	std::vector<ExtTriangleMesh *> baseMeshes(srcCount);
+	std::vector<std::string> dstPrefixes(srcCount);
+	for (size_t i = 0; i < srcCount; ++i) {
 		srcObjs[i] = &objDefs.GetSceneObject(srcObjNames[i]);
 		baseMeshes[i] = &ResolveBaseTriangleMesh(*srcObjs[i], extMeshCache);
+		dstPrefixes[i] = srcObjNames[i] + dstObjNameSuffix;
 	}
-	for (size_t i = 0; i < srcObjNames.size(); ++i)
-		DuplicateObjects(*srcObjs[i], *baseMeshes[i],
-				srcObjNames[i] + dstObjNameSuffix, count, transMats, objectIDs);
+
+	// Phase A: ONE parallel region for the whole batch (srcCount * count
+	// flattened items). Calling the per-source overload in a loop would
+	// launch one tbb::parallel_for per source — hundreds of thousands of
+	// tiny regions for submesh-part batches, each waking the whole worker
+	// arena for only `count` items (measured on the birch scene: ~76 CPU-s
+	// of dispatcher spin for 3.8s wall, real work ~12 CPU-s).
+	const size_t total = srcCount * (size_t)count;
+	std::vector<std::string> dstNames(total), instNames(total);
+	std::vector<uint64_t> dstHashes(total), instHashes(total);
+	std::vector<ExtInstanceTriangleMeshUPtr> instMeshes(total);
+	std::vector<SceneObjectUPtr> dstObjs(total);
+	const auto tA0 = std::chrono::steady_clock::now();
+	tbb::parallel_for(tbb::blocked_range<size_t>(0, total),
+		[&](const tbb::blocked_range<size_t> &r) {
+			for (size_t i = r.begin(); i < r.end(); ++i) {
+				const size_t srcIdx = i / count;
+				const u_int inst = (u_int)(i - srcIdx * count);
+				BuildDuplicateInstance(*srcObjs[srcIdx], *baseMeshes[srcIdx],
+						dstPrefixes[srcIdx], inst, transMats, objectIDs,
+						dstNames[i], instNames[i], dstHashes[i], instHashes[i],
+						instMeshes[i], dstObjs[i]);
+			}
+		});
+	const auto tA1 = std::chrono::steady_clock::now();
+
+	// Phase B: serial bulk insert under one lock, flattened over all sources
+	// (same order as before: source-major, instance-minor). The caches were
+	// pre-reserved by ReserveDuplication and the names are unique by
+	// construction, so the batch inserts skip the duplicate-check lookup.
+	{
+		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
+		for (size_t i = 0; i < total; ++i) {
+			const size_t srcIdx = i / count;
+			InsertDuplicateInstance(*srcObjs[srcIdx], instHashes[i], instNames[i],
+					std::move(instMeshes[i]), dstHashes[i], dstNames[i],
+					std::move(dstObjs[i]));
+		}
+		// NOTE: no FinalizeBulk here — the caller (SceneImpl::DuplicateObjects)
+		// finalizes once per batch
+	}
+	const auto tB1 = std::chrono::steady_clock::now();
+	SDL_LOG("DuplicateObjects batch: " << total << " instances, phase A "
+			<< std::chrono::duration<double>(tA1 - tA0).count() << "s, phase B "
+			<< std::chrono::duration<double>(tB1 - tA1).count() << "s");
+
+	editActions.AddActions(GEOMETRY_EDIT);
 }
 
 void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 		const std::string &dstObjNamePrefix,
 		const u_int count, const float *transMats, const u_int *objectIDs) {
-
-	const u_int srcObjID = srcObj.GetID();
-	auto& srcMat = srcObj.GetMaterial();
-	const bool isLightSource = srcMat.IsLightSource();
-	const bool camInvisible = srcObj.IsCameraInvisible();
 
 	// Phase A: build all per-instance names, instance meshes and scene objects
 	// in parallel. This is pure per-instance work (no shared state): the
@@ -592,36 +695,10 @@ void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 	std::vector<SceneObjectUPtr> dstObjs(count);
 	tbb::parallel_for(tbb::blocked_range<u_int>(0, count),
 		[&](const tbb::blocked_range<u_int> &r) {
-			for (u_int i = r.begin(); i < r.end(); ++i) {
-				// I have to transpose the matrix
-				const float *transMat = transMats + 16 * i;
-				const Matrix4x4 mat(
-						transMat[0], transMat[4], transMat[8], transMat[12],
-						transMat[1], transMat[5], transMat[9], transMat[13],
-						transMat[2], transMat[6], transMat[10], transMat[14],
-						transMat[3], transMat[7], transMat[11], transMat[15]);
-				const Transform trans(mat);
-
-				const u_int objID = objectIDs ? objectIDs[i] : 0xffffffff;
-
-				std::string dstObjName = dstObjNamePrefix + ToString(i);
-				std::string instanceShapeName = "InstanceMesh-" + dstObjName;
-
-				auto iMesh = std::make_unique<ExtInstanceTriangleMesh>(baseMesh, trans);
-				iMesh->SetName(instanceShapeName);
-				auto dstObj = std::make_unique<SceneObject>(
-					*iMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
-					camInvisible
-				);
-				dstObj->SetName(dstObjName);
-
-				dstHashes[i] = std::hash<std::string>{}(dstObjName);
-				instHashes[i] = std::hash<std::string>{}(instanceShapeName);
-				dstNames[i] = std::move(dstObjName);
-				instNames[i] = std::move(instanceShapeName);
-				instMeshes[i] = std::move(iMesh);
-				dstObjs[i] = std::move(dstObj);
-			}
+			for (u_int i = r.begin(); i < r.end(); ++i)
+				BuildDuplicateInstance(srcObj, baseMesh, dstObjNamePrefix, i,
+						transMats, objectIDs, dstNames[i], instNames[i],
+						dstHashes[i], instHashes[i], instMeshes[i], dstObjs[i]);
 		});
 
 	// Phase B: serial bulk insert under one lock. The caches were pre-reserved
@@ -629,23 +706,10 @@ void Scene::DuplicateObjects(SceneObject &srcObj, ExtTriangleMesh &baseMesh,
 	// batch inserts move the names and skip the duplicate-check lookup.
 	{
 		std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
-		for (u_int i = 0; i < count; ++i) {
-			const u_int meshIndex = extMeshCache.DefineExtMeshNewHashed(
-				instHashes[i], instNames[i], std::move(instMeshes[i]));
-			const u_int objIndex = objDefs.DefineSceneObjectNewHashed(
-				dstHashes[i], dstNames[i], std::move(dstObjs[i]));
-
-			// Check if it is a light source
-			if (isLightSource) {
-				SceneObject &dstObjRef = objDefs.GetSceneObject(objIndex);
-				SDL_LOG(
-					"The " << dstObjRef.GetName() << " object is a light sources with "
-					<< dstObjRef.GetExtMesh().GetTotalTriangleCount() << " triangles"
-				);
-
-				objDefs.DefineIntersectableLights(lightDefs, dstObjRef);
-			}
-		}
+		for (u_int i = 0; i < count; ++i)
+			InsertDuplicateInstance(srcObj, instHashes[i], instNames[i],
+					std::move(instMeshes[i]), dstHashes[i], dstNames[i],
+					std::move(dstObjs[i]));
 		// NOTE: no FinalizeBulk here — this runs once per source object and
 		// the caller (SceneImpl::DuplicateObjects) finalizes once per batch
 	}
