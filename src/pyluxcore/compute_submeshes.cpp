@@ -293,9 +293,11 @@ struct AttrRef {
 };
 
 struct SubmeshOut {
-	char name[64];                    // fixed buffer: no heap alloc per group
+	std::string name;                 // mesh_key can be long (object name + pointer):
+	                                  // a fixed buffer truncated the mat/island suffix,
+	                                  // making submeshes overwrite each other
 	bool points_is_name = false;      // share mode, not the first submesh
-	char points_name[64];             // name of the first submesh (share mode)
+	std::string points_name;          // name of the first submesh (share mode)
 	bool points_shared = false;       // share mode, first submesh (uses welded points)
 	ScalableVector<float> points_owned;     // compact mode
 	ScalableVector<uint32_t> triangles;     // [g, 3] flat, local indices
@@ -860,7 +862,9 @@ py::tuple compute_submeshes_c(
 					sm.uvs.reserve(n_uv);
 					sm.colors.reserve(color_attrs.size());
 					sm.alphas.reserve(color_attrs.size());
-					snprintf(sm.name, sizeof(sm.name), "%s%03ui%03u", mesh_key.c_str(), mat, isl);
+					char suffix[16];
+				snprintf(suffix, sizeof(suffix), "%03ui%03u", mat, isl);
+				sm.name = mesh_key + suffix;
 					sm.mat = mat;
 					sm.slot = (int)g + 1;
 					sm.normals_pretransformed = normals_pretransformed;
@@ -936,7 +940,7 @@ py::tuple compute_submeshes_c(
 								std::memcpy(sm.transform, mesh_transform, sizeof(sm.transform));
 						} else {
 							sm.points_is_name = true;
-							std::strncpy(sm.points_name, R.submeshes[0].name, sizeof(sm.points_name) - 1);
+							sm.points_name = R.submeshes[0].name;
 						}
 						sm.has_creases = has_edge_verts;
 						if (sm.has_creases) {
@@ -1042,7 +1046,7 @@ py::tuple compute_submeshes_c(
 		auto mats_u = mats.mutable_unchecked<1>();
 		auto slots_u = slots.mutable_unchecked<1>();
 		for (size_t g = 0; g < G; ++g) {
-			names.append(py::str(R.submeshes[g].name));
+			names.append(py::cast(R.submeshes[g].name));
 			mats_u(g) = (int32_t)R.submeshes[g].mat;
 			slots_u(g) = (int32_t)R.submeshes[g].slot;
 		}
@@ -1151,7 +1155,7 @@ py::tuple compute_submeshes_c(
 		py::dict d;
 		d["name"] = sm.name;
 		if (sm.points_is_name)
-			d["points"] = py::str(sm.points_name);
+			d["points"] = py::cast(sm.points_name);
 		else if (sm.points_shared)
 			d["points"] = welded_arr;
 		else
