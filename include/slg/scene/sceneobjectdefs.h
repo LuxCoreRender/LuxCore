@@ -44,11 +44,15 @@ public:
 
 	// Batch-insert variant for bulk duplication: objName must be new (caller
 	// guarantees it and has Reserve()d), it is moved, no duplicate check.
-	// meshName is only used for the meshToSceneObjects index.
-	// Returns the index of the inserted object.
-	u_int DefineSceneObjectNew(const std::string &objName, const std::string &meshName, SceneObjectUPtr &&m) {
-		meshToSceneObjects.insert(std::make_pair(meshName, objName));
+	// Returns the index of the inserted object. (The mesh->objects mapping is
+	// no longer maintained at insert time; UpdateMeshReferences rebuilds it
+	// on demand — redefinitions are rare.)
+	u_int DefineSceneObjectNew(const std::string &objName, SceneObjectUPtr &&m) {
 		return objs.DefineObjNew(objName, std::move(m));
+	}
+	// Same, with a precomputed name hash (computed in parallel by the caller)
+	u_int DefineSceneObjectNewHashed(const uint64_t h, const std::string &objName, SceneObjectUPtr &&m) {
+		return objs.DefineObjNewHashed(h, objName, std::move(m));
 	}
 	void DefineIntersectableLights(LightSourceDefinitions &lightDefs, MaterialConstRef newMat) const;
 	void DefineIntersectableLights(LightSourceDefinitions &lightDefs, SceneObjectConstRef obj) const;
@@ -109,9 +113,6 @@ public:
 
 private:
 	luxrays::NamedObjectVector objs;
-
-	// mapping mesh.name -> scene object list using it
-	std::unordered_multimap<std::string, std::string> meshToSceneObjects;
 };
 
 }

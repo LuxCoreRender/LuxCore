@@ -36,11 +36,6 @@ using namespace slg;
 
 std::tuple<SceneObject&, SceneObjectUPtr>
 SceneObjectDefinitions::DefineSceneObject(SceneObjectUPtr&& newObj) {
-
-	meshToSceneObjects.insert(
-		make_pair(newObj->GetExtMesh().GetName() , newObj->GetName())
-	);
-
 	return objs.DefineObj<SceneObject>(std::move(newObj));
 }
 
@@ -118,27 +113,14 @@ void SceneObjectDefinitions::UpdateMeshReferences(
 	std::unordered_set<const SceneObject *>& modifiedObjsList
 ) {
 
-	auto p = meshToSceneObjects.equal_range(oldMesh.GetName());
-	auto it = p.first;
-
-	while(it != p.second)
-	{
-		bool updated = false;
-		std::string soName = it->second;
-		if (objs.IsObjDefined(soName))
-		{
-			auto& so = static_cast<SceneObject&>(objs.GetObj(soName));
-			if (so.UpdateMeshReference(oldMesh, newMesh))
-			{
-				updated = true;
-				modifiedObjsList.insert(&so);
-				meshToSceneObjects.erase(it++);
-
-				// change index
-				meshToSceneObjects.insert(make_pair(newMesh.GetName(), so.GetName()));
-			}
-		}
-		if(!updated) ++it;
+	// No mesh->objects index is maintained at insert time anymore (that was
+	// 2 string copies + a node alloc per inserted object); rebuild the
+	// mapping on demand by scanning the objects once. Redefinitions are rare,
+	// so the O(n) scan here is fine.
+	for (NamedObjectRef o : objs.GetObjs()) {
+		auto &so = static_cast<SceneObject &>(o);
+		if (&so.GetExtMesh() == &oldMesh && so.UpdateMeshReference(oldMesh, newMesh))
+			modifiedObjsList.insert(&so);
 	}
 }
 
