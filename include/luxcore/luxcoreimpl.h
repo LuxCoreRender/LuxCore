@@ -395,6 +395,17 @@ public:
 		const std::vector<std::string> &srcObjNames, const std::string &dstObjNameSuffix,
 		const unsigned int count, const float *transMat, const unsigned int *objectIDs
 	);
+	// Multi-group version: duplicates several groups of source objects in one
+	// call, so the cache reserve and the index FinalizeBulk happen once for
+	// the whole batch instead of once per group (the per-call fixed cost
+	// dominated on scenes with hundreds of dupli groups)
+	void DuplicateObjectsMulti(
+		const std::vector<std::vector<std::string>> &srcObjNamesList,
+		const std::string &dstObjNameSuffix,
+		const std::vector<unsigned int> &counts,
+		const std::vector<const float *> &transMatsList,
+		const std::vector<const unsigned int *> &objectIDsList
+	);
 	void DuplicateObject(
 		const std::string &srcObjName, const std::string &dstObjName,
 		const unsigned int steps, const float *times, const float *transMats,

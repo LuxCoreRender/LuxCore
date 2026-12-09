@@ -3019,6 +3019,86 @@ static void Scene_DuplicateObjectsBatch(const SceneImplPtr & scene,
   PyBuffer_Release(&objectIDsView);
 }
 
+// Multi-group version of Scene.DuplicateObjects: groups is a list of
+// (srcObjNames, count, transformations, objectIDs) tuples. All groups are
+// duplicated in ONE call (one GIL release, one cache reserve, one
+// FinalizeBulk) instead of one call per group, whose fixed cost (reserve +
+// scene-wide index sort) dominated on scenes with hundreds of dupli groups.
+static void Scene_DuplicateObjectsMulti(const SceneImplPtr &scene,
+    const py::list &groups,
+    const std::string &dstObjNameSuffix) {
+  std::vector<std::vector<std::string>> srcObjNamesList;
+  std::vector<unsigned int> counts;
+  std::vector<const float *> transMatsList;
+  std::vector<const unsigned int *> objectIDsList;
+  std::vector<Py_buffer> transformationsViews, objectIDsViews;
+
+  srcObjNamesList.reserve(py::len(groups));
+  counts.reserve(py::len(groups));
+  transMatsList.reserve(py::len(groups));
+  objectIDsList.reserve(py::len(groups));
+  transformationsViews.reserve(py::len(groups));
+  objectIDsViews.reserve(py::len(groups));
+
+  try {
+    for (py::handle gh : groups) {
+      const py::tuple g = py::cast<py::tuple>(gh);
+      if (py::len(g) != 4)
+        throw std::runtime_error("Scene.DuplicateObjectsMulti(): each group must be "
+            "(srcNames, count, transformations, objectIDs)");
+      const py::list srcObjNames = py::cast<py::list>(g[0]);
+      const unsigned int count = py::cast<unsigned int>(g[1]);
+      const py::object transformations = g[2];
+      const py::object objectIDs = g[3];
+
+      if (!PyObject_CheckBuffer(objectIDs.ptr()) || !PyObject_CheckBuffer(transformations.ptr()))
+        throw std::runtime_error("Unsupported data type in Scene.DuplicateObjectsMulti() method");
+
+      Py_buffer transformationsView, objectIDsView;
+      if (PyObject_GetBuffer(transformations.ptr(), &transformationsView, PyBUF_SIMPLE) ||
+          PyObject_GetBuffer(objectIDs.ptr(), &objectIDsView, PyBUF_SIMPLE))
+        throw std::runtime_error("Unable to get a data view in Scene.DuplicateObjectsMulti() method");
+
+      if ((size_t)objectIDsView.len < sizeof(u_int) * count ||
+          (size_t)transformationsView.len < sizeof(float) * 16 * count) {
+        PyBuffer_Release(&transformationsView);
+        PyBuffer_Release(&objectIDsView);
+        throw std::runtime_error("Not enough objectIDs/matrices in the buffers of "
+            "Scene.DuplicateObjectsMulti() method");
+      }
+
+      std::vector<std::string> names;
+      names.reserve(py::len(srcObjNames));
+      for (py::handle h : srcObjNames)
+        names.push_back(py::cast<std::string>(h));
+
+      srcObjNamesList.push_back(std::move(names));
+      counts.push_back(count);
+      transMatsList.push_back((const float *)transformationsView.buf);
+      objectIDsList.push_back((const unsigned int *)objectIDsView.buf);
+      transformationsViews.push_back(transformationsView);
+      objectIDsViews.push_back(objectIDsView);
+    }
+
+    {
+      py::gil_scoped_release release;
+      scene->DuplicateObjectsMulti(srcObjNamesList, dstObjNameSuffix,
+          counts, transMatsList, objectIDsList);
+    }
+  } catch (...) {
+    for (auto &v : transformationsViews)
+      PyBuffer_Release(&v);
+    for (auto &v : objectIDsViews)
+      PyBuffer_Release(&v);
+    throw;
+  }
+
+  for (auto &v : transformationsViews)
+    PyBuffer_Release(&v);
+  for (auto &v : objectIDsViews)
+    PyBuffer_Release(&v);
+}
+
 static void Scene_DuplicateMotionObject(const SceneImplPtr & scene,
     const std::string &srcObjName,
     const std::string &dstObjName,
@@ -3810,6 +3890,10 @@ PYBIND11_MODULE(pyluxcore, m) {
     .def("DuplicateObjects", &Scene_DuplicateObjectsBatch,
       "Batch-duplicate several source objects in one call: "
       "DuplicateObjects(srcNames: list[str], dstSuffix: str, count, transformations, objectIDs)")
+    .def("DuplicateObjectsMulti", &Scene_DuplicateObjectsMulti,
+      "Duplicate several dupli groups in ONE call (one cache reserve + one "
+      "FinalizeBulk for all): DuplicateObjectsMulti(groups: list[(srcNames, count, "
+      "transformations, objectIDs)], dstSuffix: str)")
     .def("DeleteObjects", &Scene_DeleteObjects)
     .def("DeleteLights", &Scene_DeleteLights)
     .def("UpdateObjectTransformation", &Scene_UpdateObjectTransformation)

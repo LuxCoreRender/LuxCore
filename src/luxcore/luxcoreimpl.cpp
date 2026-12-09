@@ -1285,6 +1285,35 @@ void SceneImpl::DuplicateObjects(const std::vector<std::string> &srcObjNames,
 	API_END();
 }
 
+void SceneImpl::DuplicateObjectsMulti(
+		const std::vector<std::vector<std::string>> &srcObjNamesList,
+		const std::string &dstObjNameSuffix,
+		const std::vector<unsigned int> &counts,
+		const std::vector<const float *> &transMatsList,
+		const std::vector<const unsigned int *> &objectIDsList) {
+	API_BEGIN("{} group(s), {}", srcObjNamesList.size(), ToArgString(dstObjNameSuffix));
+
+	// Invalidate the scene properties cache once for the whole batch
+	scenePropertiesCache->Clear();
+
+	// Preallocate the caches once for ALL groups (per-group reserve would
+	// rehash the index maps once per group)
+	size_t total = 0;
+	for (size_t i = 0; i < srcObjNamesList.size(); ++i)
+		total += srcObjNamesList[i].size() * (size_t)counts[i];
+	GetSlgScene().ReserveDuplication(total);
+
+	for (size_t i = 0; i < srcObjNamesList.size(); ++i)
+		GetSlgScene().DuplicateObjects(srcObjNamesList[i], dstObjNameSuffix,
+				counts[i], transMatsList[i], objectIDsList[i]);
+
+	// Sort the cache index vectors once for the whole batch
+	GetSlgScene().GetExtMeshes().FinalizeBulk();
+	GetSlgScene().GetObjects().FinalizeBulk();
+
+	API_END();
+}
+
 void SceneImpl::DuplicateObject(const std::string &srcObjName, const std::string &dstObjName,
 		const u_int steps, const float *times, const float *transMats, const unsigned int objectID) {
 	API_BEGIN("{}, {}, {}, {}, {}, {}", ToArgString(srcObjName), ToArgString(dstObjName),
