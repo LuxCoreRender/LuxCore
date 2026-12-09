@@ -270,6 +270,11 @@ public:
 		extMeshCache.Reserve(extMeshCache.GetSize() + n);
 		objDefs.Reserve(objDefs.GetSize() + n);
 	}
+	// Phase B of DuplicateObjects: inserts one pre-built duplicate instance
+	// into the mesh/object caches. Must be called with meshDefMtx held.
+	void InsertDuplicateInstance(SceneObject &srcObj, const uint64_t instHash,
+			const std::string &instName, ExtInstanceTriangleMeshUPtr &&instMesh,
+			const uint64_t dstHash, const std::string &dstName, SceneObjectUPtr &&dstObj);
 	void UpdateObjectMaterial(const std::string &objName, const std::string &matName);
 	void UpdateObjectTransformation(const std::string &objName, const luxrays::Transform &trans);
 
