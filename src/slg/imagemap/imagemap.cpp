@@ -671,7 +671,23 @@ ImageMapStorageUPtr ImageMapStorageImpl<T, CHANNELS>::SelectChannel(
 				return createIMS(channel);
 			}
 
-			// CHANNEL >= 3
+			// CHANNELS >= 3
+			if (selectionType == ImageMapStorage::ALPHA && CHANNELS == 3) {
+				// A 3-channel image has no alpha channel: it is opaque
+				// (ImageMapPixel<T, 3>::GetAlpha() == 1.f), so select a
+				// constant 1.0 single channel instead of reading p[3]
+				// out of bounds
+				std::vector<ImageMapPixel<T, 1>> newPixels;
+				newPixels.reserve(pixelCount);
+				for (auto& p : pixels) {
+					ImageMapPixel<T, 1> px;
+					px.SetFloat(p.GetAlpha());
+					newPixels.push_back(px);
+				}
+				return std::make_unique<ImageMapStorageImpl<T, 1>>(
+					width, height, wrapType, filterType, std::move(newPixels)
+				);
+			}
 			const u_int channel = selectionType - ImageMapStorage::RED;
 			return createIMS(channel);
 		}
