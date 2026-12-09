@@ -17,8 +17,8 @@
  ***************************************************************************/
 
 // compute_submeshes_c(): weld coincident points, find varying-data islands
-// (union-find over triangles via sorted edge occurrences, with small-island
-// merge), group triangles by (material, island), and gather the per-submesh
+// (union-find over triangles via sorted edge occurrences), group triangles by
+// (material, island), and gather the per-submesh
 // varying data (candidate sharing test, last-write-wins gathers, per-submesh
 // compaction, transform baking). The heavy stages run with the GIL released
 // and use TBB (parallel sorts, union-find, per-group payload loop).
@@ -50,10 +50,6 @@ namespace {
 // (The pybind11 signature below keeps std::vector, as pybind11 requires it.)
 template <typename T>
 using ScalableVector = std::vector<T, tbb::scalable_allocator<T>>;
-
-constexpr size_t MIN_ISLAND_TRIANGLE_COUNT = 64;
-// float(np.cos(np.deg2rad(30.0)))
-constexpr double MIN_ISLAND_MERGE_COS_ANGLE = 0.86602540378443864676;
 
 using Clock = std::chrono::steady_clock;
 
@@ -620,71 +616,13 @@ py::tuple compute_submeshes_c(
 		}
 		R.timer.stage("union_find");
 
-		// --- merge very small islands into an adjacent island ---
-		if (T) {
-			int64_t n_islands0 = 0;
-			for (size_t t = 0; t < T; ++t)
-				n_islands0 = std::max(n_islands0, island[t] + 1);
-			ScalableVector<int64_t> island_size(n_islands0, 0);
-			for (size_t t = 0; t < T; ++t)
-				++island_size[island[t]];
-			ScalableVector<char> small(n_islands0);
-			bool any_small = false;
-			for (int64_t i = 0; i < n_islands0; ++i) {
-				small[i] = island_size[i] < (int64_t)MIN_ISLAND_TRIANGLE_COUNT;
-				any_small |= small[i];
-			}
-			if (any_small) {
-				ScalableVector<int64_t> starts;
-				starts.reserve(n_occ);
-				for (size_t i = 0; i < n_occ; ++i)
-					if (i == 0 || k_s[i] != k_s[i - 1])
-						starts.push_back((int64_t)i);
-				ScalableVector<int64_t> ends;
-				ends.reserve(starts.size());
-				for (size_t i = 1; i < starts.size(); ++i)
-					ends.push_back(starts[i] - 1);
-				ends.push_back((int64_t)n_occ - 1);
-				const size_t n_runs = starts.size();
-				ScalableVector<int64_t> isl_a(n_runs), isl_b(n_runs);
-				ScalableVector<char> adj(n_runs, 0), not_hard(n_runs, 0), any_s(n_runs, 0);
-				tbb::parallel_for(tbb::blocked_range<size_t>(0, n_runs),
-					[&](const tbb::blocked_range<size_t> &r) {
-						for (size_t i = r.begin(); i < r.end(); ++i) {
-							int64_t run_len = ends[i] - starts[i] + 1;
-							int64_t a = island[tri_of_sorted[starts[i]]];
-							int64_t b = island[tri_of_sorted[ends[i]]];
-							isl_a[i] = a;
-							isl_b[i] = b;
-							if (run_len < 2 || a == b)
-								continue;
-							adj[i] = 1;
-							const float *n1 = &ln[l_lo[order[starts[i]]] * 3];
-							const float *n2 = &ln[l_hi[order[ends[i]]] * 3];
-							float cosang = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
-							not_hard[i] = cosang > MIN_ISLAND_MERGE_COS_ANGLE;
-							any_s[i] = small[a] || small[b];
-						}
-					});
-				ScalableVector<std::pair<uint32_t, uint32_t>> isl_pairs;
-				isl_pairs.reserve(n_runs);
-				for (size_t i = 0; i < n_runs; ++i)
-					if (adj[i] && any_s[i] && not_hard[i])
-						isl_pairs.emplace_back((uint32_t)isl_a[i], (uint32_t)isl_b[i]);
-				if (!isl_pairs.empty()) {
-					// np.unique(axis=0): lexicographic sort + dedupe
-					std::sort(isl_pairs.begin(), isl_pairs.end());
-					isl_pairs.erase(std::unique(isl_pairs.begin(), isl_pairs.end()), isl_pairs.end());
-					ScalableVector<slg::equiv::Relation> rel;
-					rel.reserve(isl_pairs.size());
-					for (auto &p : isl_pairs)
-						rel.emplace_back(p.first, p.second);
-					ScalableVector<uint32_t> isl_map = island_union_find_labels((size_t)n_islands0, rel);
-					for (size_t t = 0; t < T; ++t)
-						island[t] = isl_map[island[t]];
-				}
-			}
-		}
+		// NOTE: no small-island merge here. Islands are connected components
+		// over shared edges with identical UV/normal signatures, so two
+		// adjacent islands always differ in varying data on their shared
+		// edge; merging them would make the per-point last-write-wins gather
+		// overwrite one side's UVs/normals (visible texture corruption).
+		// The columnar define path handles hundreds of thousands of submeshes
+		// efficiently, so the submesh-count motivation is obsolete.
 		R.timer.stage("islands");
 
 		// loop island
