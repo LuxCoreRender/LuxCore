@@ -82,6 +82,13 @@ blended across a seam. Vertex-level modifiers are the exception: they operate
 on the shared canonical buffer once (via `ApplyToShape`) and are only
 well-defined where the surface is continuous.
 
+Islands that share **no vertex** have no discontinuity between them, so the
+exporter packs them into a single submesh (per material slot) to keep the
+submesh count low on fragment-heavy models (foliage cards, roof tiles); only
+islands sharing a vertex stay in separate submeshes. Islands sharing a vertex
+always differ in varying data on the shared edge, so packing those would
+blend attributes across the seam — the exporter never does that.
+
 **Simplify and seams:** the points shared by several submeshes (cardinality
 >= 2 over the canonical buffer, i.e. the island seams above) are *frozen*:
 never removed and never moved. An edge removing a frozen point is rejected;

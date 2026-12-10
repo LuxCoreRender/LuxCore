@@ -17,8 +17,8 @@
  ***************************************************************************/
 
 // compute_submeshes_c(): weld coincident points, find varying-data islands
-// (union-find over triangles via sorted edge occurrences), group triangles by
-// (material, island), and gather the per-submesh
+// (union-find over triangles via sorted edge occurrences), pack point-disjoint
+// islands per material into submeshes, and gather the per-submesh
 // varying data (candidate sharing test, last-write-wins gathers, per-submesh
 // compaction, transform baking). The heavy stages run with the GIL released
 // and use TBB (parallel sorts, union-find, per-group payload loop).
@@ -621,8 +621,7 @@ py::tuple compute_submeshes_c(
 		// adjacent islands always differ in varying data on their shared
 		// edge; merging them would make the per-point last-write-wins gather
 		// overwrite one side's UVs/normals (visible texture corruption).
-		// The columnar define path handles hundreds of thousands of submeshes
-		// efficiently, so the submesh-count motivation is obsolete.
+		// The submesh-count control is the disjoint-point packing below.
 		R.timer.stage("islands");
 
 		// loop island
@@ -640,7 +639,63 @@ py::tuple compute_submeshes_c(
 				n_islands = std::max(n_islands, island[t] + 1);
 		R.timer.stage("loop_island");
 
-		// --- group triangles by (material, island) ---
+		// --- pack point-disjoint islands into the same submesh ---
+		// Islands that share no welded point have no varying-data conflict
+		// (the per-point gathers below never write the same point from two
+		// packed islands), so they can live in one submesh. Islands sharing
+		// a welded point stay in separate submeshes: their signatures differ
+		// on the shared edge and packing them would corrupt UVs/normals via
+		// the last-write-wins gather. Greedy coloring of the "shares a
+		// welded point" graph over (material, island) nodes — conflicts are
+		// only relevant within the same material, since submeshes are per
+		// material.
+		ScalableVector<int64_t> pack(T);
+		int64_t n_packs = 1;
+		if (T) {
+			int64_t max_mat = 0;
+			for (size_t t = 0; t < T; ++t)
+				max_mat = std::max(max_mat, (int64_t)mats[t]);
+			// per-island welded points, per-point (island, mat) incidences
+			ScalableVector<ScalableVector<int64_t>> island_points(n_islands);
+			ScalableVector<ScalableVector<std::pair<int64_t, uint32_t>>> point_islands(P);
+			for (size_t l = 0; l < L; ++l) {
+				const size_t t = (size_t)tri_of_loop[l];
+				const int64_t isl = island[t];
+				const int64_t p = loop_welded[l];
+				island_points[isl].push_back(p);
+				point_islands[p].emplace_back(isl, mats[t]);
+			}
+			const int64_t n_keys = (max_mat + 1) * n_islands;
+			ScalableVector<int64_t> color(n_keys, -1);
+			ScalableVector<char> forbidden;
+			for (size_t t = 0; t < T; ++t) {
+				const uint32_t mat = mats[t];
+				const int64_t key = (int64_t)mat * n_islands + island[t];
+				if (color[key] >= 0)
+					continue;
+				if ((int64_t)forbidden.size() < n_packs)
+					forbidden.resize(n_packs, 0);
+				std::fill(forbidden.begin(), forbidden.begin() + n_packs, 0);
+				for (int64_t p : island_points[island[t]])
+					for (const auto &pm : point_islands[p])
+						if (pm.second == mat) {
+							const int64_t c = color[(int64_t)pm.second * n_islands + pm.first];
+							if (c >= 0 && c < (int64_t)forbidden.size())
+								forbidden[c] = 1;
+						}
+				int64_t c = 0;
+				while (c < n_packs && forbidden[c])
+					++c;
+				color[key] = c;
+				if (c == n_packs)
+					++n_packs;
+			}
+			for (size_t t = 0; t < T; ++t)
+				pack[t] = color[(int64_t)mats[t] * n_islands + island[t]];
+		}
+		R.timer.stage("pack");
+
+		// --- group triangles by (material, pack) ---
 		// one sort of tri_key + split by boundary: members end up in ascending
 		// triangle order within each group, groups in ascending key order
 		// (same as np.unique(return_inverse) + argsort/nonzero in numpy)
@@ -649,7 +704,7 @@ py::tuple compute_submeshes_c(
 			tbb::parallel_for(tbb::blocked_range<size_t>(0, T),
 				[&](const tbb::blocked_range<size_t> &r) {
 					for (size_t t = r.begin(); t < r.end(); ++t)
-						tri_key[t] = (int64_t)mats[t] * n_islands + island[t];
+						tri_key[t] = (int64_t)mats[t] * n_packs + pack[t];
 				});
 		}
 		ScalableVector<int64_t> g_order = T ? argsort1<int64_t>(tri_key.data(), T) : ScalableVector<int64_t>();
@@ -790,8 +845,8 @@ py::tuple compute_submeshes_c(
 			[&](const tbb::blocked_range<size_t> &gr) {
 				for (size_t g = gr.begin(); g < gr.end(); ++g) {
 					int64_t gkey = group_key[g];
-					uint32_t mat = (uint32_t)(gkey / n_islands);
-					uint32_t isl = (uint32_t)(gkey % n_islands);
+					uint32_t mat = (uint32_t)(gkey / n_packs);
+					uint32_t isl = (uint32_t)(gkey % n_packs);
 					int64_t g_start = group_start[g];
 					int64_t g_end = (g + 1 < G) ? group_start[g + 1] : (int64_t)T;
 					size_t g_n = (size_t)(g_end - g_start);
