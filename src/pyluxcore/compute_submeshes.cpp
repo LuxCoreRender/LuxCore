@@ -419,15 +419,21 @@ py::tuple compute_submeshes_c(
 	const int32_t *ev = nullptr;
 	const float *ec = nullptr;
 	size_t E = 0;
+	// NOTE: these holders must outlive the block: with forcecast, py::cast may
+	// produce a CONVERTED COPY (e.g. uint32 -> int32) owned by the holder —
+	// if the holder dies at the end of the if-block, ev/ec dangle and the
+	// crease pass reads freed memory (random OOB, data-dependent crashes)
+	py::array_t<int32_t, py::array::c_style | py::array::forcecast> ev_arr;
+	py::array_t<float, py::array::c_style | py::array::forcecast> ec_arr;
 	bool has_edge_verts = !edge_verts.is_none();
 	if (has_edge_verts) {
-		auto ev_arr = py::cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>(edge_verts);
+		ev_arr = py::cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>(edge_verts);
 		if (ev_arr.ndim() != 2 || ev_arr.shape(1) != 2)
 			throw std::runtime_error("compute_submeshes_c: edge_verts must be [E,2] int32");
 		E = ev_arr.shape(0);
 		ev = ev_arr.data();
 		if (!edge_crease.is_none()) {
-			auto ec_arr = py::cast<py::array_t<float, py::array::c_style | py::array::forcecast>>(edge_crease);
+			ec_arr = py::cast<py::array_t<float, py::array::c_style | py::array::forcecast>>(edge_crease);
 			if ((size_t)ec_arr.shape(0) != E)
 				throw std::runtime_error("compute_submeshes_c: edge_crease length mismatch");
 			ec = ec_arr.data();
