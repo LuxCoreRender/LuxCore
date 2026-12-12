@@ -30,7 +30,6 @@ URL_SUFFIXES = {
     "Windows-X64": "windows-2022",
     "Windows-ARM64": "windows-11-arm",
     "macOS-ARM64": "macos-15-arm64",
-    "macOS-X64": "macos-15-intel",
 }
 
 
@@ -59,10 +58,11 @@ def find_platform():
         machine = platform.machine()
         if machine == "arm64":
             res = "macOS-ARM64"
-        elif machine == "x86_64":
-            res = "macOS-X64"
         else:
-            raise RuntimeError(f"Unknown machine for MacOS: '{machine}'")
+            raise RuntimeError(
+                f"Unknown or unsupported machine for MacOS: '{machine}' "
+                "(macOS Intel / x86_64 is no longer supported; use an Apple Silicon Mac)"
+            )
     else:
         raise RuntimeError(f"Unknown system '{system}'")
     return res
