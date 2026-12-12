@@ -93,8 +93,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        #os: [ubuntu-latest, windows-2022, macos-15, macos-15-intel, windows-11-arm]
-        os: [ubuntu-latest, windows-2022, macos-15, macos-15-intel]
+        #os: [ubuntu-latest, windows-2022, macos-15, windows-11-arm]
+        os: [ubuntu-latest, windows-2022, macos-15]
     env:
       BUILD_TYPE: Release
       #CXX_VERSION: 20
@@ -235,20 +235,14 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            if ('${{ runner.arch }}' == 'X64') {
-              target = '10.15';
-              arch='x86_64';
-            }
-            else if ('${{ env.PYTHON_MINOR }}' != '8') {
+            if ('${{ env.PYTHON_MINOR }}' != '8') {
               target = '11.0';
-              arch='armv8';
             }
             else {
               target = '12.0';
-              arch='armv8';
             }
             core.exportVariable('MACOSX_DEPLOYMENT_TARGET', target);
-            core.exportVariable('PKG_ARCH', arch);
+            core.exportVariable('PKG_ARCH', 'armv8');
 
       - name: Prepare MacOS
         if: runner.os == 'macOS'

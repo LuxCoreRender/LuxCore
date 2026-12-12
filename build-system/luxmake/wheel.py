@@ -74,8 +74,6 @@ def _compute_platform_tag():
         if machine.lower() == "arm64":
             return "win_arm64"
         return "win_amd64"
-    if system == "Darwin" and machine == "x86_64":
-        return "macosx_13_0"
     if system == "Darwin" and machine == "arm64":
         return "macosx_14_2"
 

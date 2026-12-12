@@ -297,13 +297,9 @@ if(APPLE)
   add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-gfull>")
 
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
-    message(STATUS "Building for macOS Intel (x86_64)")
-
-    # std::format is not supported for macos < 13.3
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DSPDLOG_FMT_EXTERNAL -DFMT_HEADER_ONLY -USPDLOG_USE_STD_FORMAT")
-  else()
-    message(STATUS "Building for macOS arm64")
+    message(FATAL_ERROR "Building for macOS Intel (x86_64) is no longer supported; use an Apple Silicon (arm64) Mac")
   endif()
+  message(STATUS "Building for macOS arm64")
 
 endif(APPLE)
 

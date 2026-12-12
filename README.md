@@ -22,7 +22,6 @@ Here is a short extract, please refer to link above for more information.
 [Mandatory] First, ensure you have a suitable toolchain:
 - Windows: MSVC >= 194x _latest version_
 - Linux: gcc 14
-- MacOS Intel: XCode 15.2
 - MacOS Arm: XCode 15.4
 
 [Mandatory] Then, ensure the following software is also installed and available in
