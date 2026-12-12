@@ -216,6 +216,7 @@ jobs:
           sudo apt-get update -y
 
       - name: ccache
+        if: runner.os != 'Windows'
         uses: hendrikmuhs/ccache-action@v1
         with:
           create-symlink: false
@@ -224,6 +225,24 @@ jobs:
           restore-keys: cpl-${{ matrix.os }}-${{ matrix.python-minor}}-
           max-size: 5G
           verbose: 1
+
+      # hendrikmuhs/ccache-action installs ccache on Windows by unzipping
+      # the release archive with 'unzip', which is missing from the Git bash
+      # of the windows-2022 runner image (run 48878259727 failed with
+      # "unzip: command not found", exit code 127): do it explicitly instead
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ccache -y --no-progress
+
+      - name: Restore ccache cache (Windows)
+        if: runner.os == 'Windows'
+        id: ccache-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-cpl-${{ matrix.os }}-${{ matrix.python-minor}}
+          restore-keys: ccache-cpl-${{ matrix.os }}-${{ matrix.python-minor}}-
 
       - name: Prepare msvc
         if: runner.os == 'Windows'
@@ -483,6 +502,13 @@ jobs:
         with:
           path: conan-cache
           key: deps-${{ matrix.os }}-${{ matrix.python-minor}}-${{ hashFiles('**/conan-cache') }}
+
+      - name: Save ccache cache (Windows)
+        if: always() && runner.os == 'Windows'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
       #- name: Setup tmate session (debug)
         #if: ${{ failure() }}
