@@ -311,11 +311,11 @@ void SobolSampler::NextSample(const vector<SampleResult> &sampleResults) {
 	InitNewSample();
 }
 
-u_int SobolSampler::GetPassCount() const {
+u_int SobolSampler::ComputeBucketCount() const {
 	const bool doImageSamples = (imageSamplesEnable && film);
 	if (!doImageSamples)
-		throw runtime_error("Called SobolSampler::GetPassCount() without sampling an image");
-	
+		return 0;
+
 	const u_int *filmSubRegion = GetFilm().GetSubRegion();
 
 	const u_int subRegionWidth = filmSubRegion[1] - filmSubRegion[0] + 1;
@@ -324,7 +324,13 @@ u_int SobolSampler::GetPassCount() const {
 	const u_int tiletWidthCount = (subRegionWidth + tileSize - 1) / tileSize;
 	const u_int tileHeightCount = (subRegionHeight + tileSize - 1) / tileSize;
 
-	const u_int bucketCount = overlapping * (tiletWidthCount * tileSize * tileHeightCount * tileSize + bucketSize - 1) / bucketSize;
+	return overlapping * (tiletWidthCount * tileSize * tileHeightCount * tileSize + bucketSize - 1) / bucketSize;
+}
+
+u_int SobolSampler::GetPassCount() const {
+	const u_int bucketCount = ComputeBucketCount();
+	if (bucketCount == 0)
+		throw runtime_error("Called SobolSampler::GetPassCount() without sampling an image");
 
 	return sharedData->GetPassCount(bucketCount);
 }

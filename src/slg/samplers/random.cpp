@@ -71,6 +71,19 @@ RandomSampler::RandomSampler(const RandomGeneratorUPtr & rnd, FilmPtr flm,
 		bucketSize(bucketSz), tileSize(tileSz), superSampling(superSmpl), overlapping(overlap) {
 }
 
+u_int RandomSampler::ComputeBucketCount() const {
+	const bool doImageSamples = (imageSamplesEnable && film);
+	if (!doImageSamples)
+		return 0;
+
+	const u_int *filmSubRegion = GetFilm().GetSubRegion();
+	const u_int subRegionWidth = filmSubRegion[1] - filmSubRegion[0] + 1;
+	const u_int subRegionHeight = filmSubRegion[3] - filmSubRegion[2] + 1;
+	const u_int tiletWidthCount = (subRegionWidth + tileSize - 1) / tileSize;
+	const u_int tileHeightCount = (subRegionHeight + tileSize - 1) / tileSize;
+	return overlapping * (tiletWidthCount * tileSize * tileHeightCount * tileSize + bucketSize - 1) / bucketSize;
+}
+
 void RandomSampler::InitNewSample() {
 	const bool doImageSamples = (imageSamplesEnable && film);
 

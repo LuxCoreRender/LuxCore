@@ -834,6 +834,10 @@ void BiDirCPURenderThread::RenderFunc(std::stop_token stop_token) {
 	vector<SampleResult> sampleResults;
 	vector<PathVertexVM> lightPathVertices;
 
+	// With a bucketed sampler (Sobol/Random), finish the current bucket cycle
+	// before stopping on a halt condition (avoids black pixels at bucket tails)
+	BucketCycleHalt haltCycle;
+
 	for(u_int steps = 0; !stop_token.stop_requested(); ++steps) {
 		// Check if we are in pause mode
 		if (engine->pauseMode) {
@@ -1070,7 +1074,7 @@ void BiDirCPURenderThread::RenderFunc(std::stop_token stop_token) {
 		sampler->NextSample(sampleResults);
 
 		// Check halt conditions
-		if (engine->GetFilm().GetConvergence() == 1.f)
+		if (haltCycle.Check(engine->GetFilm(), sampler.get(), engine->samplerSharedData))
 			break;
 
 		if (photonGICache) {
