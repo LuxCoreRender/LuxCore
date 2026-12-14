@@ -31,7 +31,6 @@
 #include "slg/slg.h"
 #include "slg/kernels/kernels.h"
 #include "slg/renderconfig.h"
-#include "slg/samplers/sobol.h"
 #include "slg/engines/pathocl/pathocl.h"
 
 #if defined(_WIN32) || defined(WIN32) || defined(_WIN64) || defined(WIN64)
@@ -160,14 +159,9 @@ void PathOCLNativeRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 	// Trace paths
 	//--------------------------------------------------------------------------
 
-	// Sobol bucket-cycle tracking for a clean halt: when the halt condition
-	// fires, finish the current bucket cycle before stopping, so the tail
-	// positions of the bucket currently being dealt are not left without
-	// their last sample (visible as a regular grid of black pixels when the
-	// halt lands one transfer early)
-	bool haltCyclePending = false;
-	u_int haltCyclePass = 0;
-	u_int sobolBucketCount = 0;
+	// With a bucketed sampler (Sobol/Random), finish the current bucket cycle
+	// before stopping on a halt condition (avoids black pixels at bucket tails)
+	BucketCycleHalt haltCycle;
 
 	for (u_int steps = 0; !stop_token.stop_requested(); ++steps) {
 		// Check if we are in pause mode
@@ -188,30 +182,8 @@ void PathOCLNativeRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 #endif
 
 		// Check halt conditions
-		if (engine->GetFilm().GetConvergence() == 1.f) {
-			// With a bucketed sampler (Sobol), don't stop in the middle of a
-			// bucket cycle: keep rendering until the shared bucket counter
-			// completes the current cycle
-			auto sobolSharedData = std::dynamic_pointer_cast<SobolSamplerSharedData>(engine->eyeSamplerSharedData);
-			if (!sobolSharedData)
-				break;
-			if (sobolBucketCount == 0) {
-				const u_int bucketSize = engine->oclSampler->sobol.bucketSize;
-				const u_int tileSize = engine->oclSampler->sobol.tileSize;
-				const u_int overlapping = engine->oclSampler->sobol.overlapping;
-				const u_int *subRegion = engine->GetFilm().GetSubRegion();
-				const u_int subRegionWidth = subRegion[1] - subRegion[0] + 1;
-				const u_int subRegionHeight = subRegion[3] - subRegion[2] + 1;
-				const u_int tiletWidthCount = (subRegionWidth + tileSize - 1) / tileSize;
-				const u_int tileHeightCount = (subRegionHeight + tileSize - 1) / tileSize;
-				sobolBucketCount = overlapping * (tiletWidthCount * tileSize * tileHeightCount * tileSize + bucketSize - 1) / bucketSize;
-			}
-			if (!haltCyclePending) {
-				haltCyclePass = sobolSharedData->GetPassCount(sobolBucketCount);
-				haltCyclePending = true;
-			} else if (sobolSharedData->GetPassCount(sobolBucketCount) > haltCyclePass)
-				break;
-		}
+		if (haltCycle.Check(engine->GetFilm(), eyeSampler.get(), engine->eyeSamplerSharedData))
+			break;
                 if (stop_token.stop_requested())
                         break;
 

@@ -52,7 +52,7 @@ public:
 
 	u_int GetNewPixelPass(const u_int pixelIndex = 0);
 
-	u_int GetPassCount(const u_int bucketCount) const;
+	u_int GetPassCount(const u_int bucketCount) const override;
 
 	static std::unique_ptr<SamplerSharedData> FromProperties(
 		const luxrays::Properties &cfg,
@@ -120,6 +120,8 @@ public:
 	virtual SamplerType GetType() const { return GetObjectType(); }
 	virtual std::string GetTag() const { return GetObjectTag(); }
 	virtual void RequestSamples(const SampleType sampleType, const u_int size);
+
+	virtual u_int ComputeBucketCount() const override;
 
 	virtual float GetSample(const u_int index);
 	virtual void NextSample(const std::vector<SampleResult> &sampleResults);

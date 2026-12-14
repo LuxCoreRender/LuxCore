@@ -43,6 +43,31 @@ std::unique_ptr<SamplerSharedData> SamplerSharedData::FromProperties(
 }
 
 //------------------------------------------------------------------------------
+// BucketCycleHalt
+//------------------------------------------------------------------------------
+
+bool BucketCycleHalt::Check(Film &film, const Sampler *eyeSampler,
+		const SamplerSharedDataSPtr &sharedData) {
+	if (film.GetConvergence() != 1.f)
+		return false;
+
+	// Non-bucketed sampler (or missing data): stop immediately
+	if (!eyeSampler || !sharedData)
+		return true;
+	const u_int bc = eyeSampler->ComputeBucketCount();
+	if (bc == 0)
+		return true;
+
+	if (!pending) {
+		bucketCount = bc;
+		pass = sharedData->GetPassCount(bucketCount);
+		pending = true;
+		return false;
+	}
+	return sharedData->GetPassCount(bucketCount) > pass;
+}
+
+//------------------------------------------------------------------------------
 // Sampler
 //------------------------------------------------------------------------------
 

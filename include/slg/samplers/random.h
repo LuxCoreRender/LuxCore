@@ -44,6 +44,8 @@ public:
 	virtual void Reset();
 
 	void GetNewBucket(const u_int bucketCount, u_int *newBucketIndex);
+
+	u_int GetPassCount(const u_int bucketCount) const override { return bucketIndex / bucketCount; }
 	
 	static std::unique_ptr<SamplerSharedData> FromProperties(
 		const luxrays::Properties &cfg, const luxrays::RandomGeneratorUPtr & rndGen, FilmPtr film
@@ -75,6 +77,8 @@ public:
 	virtual SamplerType GetType() const { return GetObjectType(); }
 	virtual std::string GetTag() const { return GetObjectTag(); }
 	virtual void RequestSamples(const SampleType sampleType, const u_int size);
+
+	virtual u_int ComputeBucketCount() const override;
 
 	virtual float GetSample(const u_int index);
 	virtual void NextSample(const std::vector<SampleResult> &sampleResults);

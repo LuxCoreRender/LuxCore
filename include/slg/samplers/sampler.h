@@ -54,6 +54,10 @@ public:
 
 	virtual void Reset() = 0;
 
+	// Number of completed bucket cycles (bucketed samplers only: Sobol,
+	// Random). Always 0 for non-bucketed samplers.
+	virtual u_int GetPassCount(const u_int bucketCount) const { return 0; }
+
 	static std::unique_ptr<SamplerSharedData> FromProperties(
 		const luxrays::Properties &cfg,
 		const luxrays::RandomGeneratorUPtr & rndGen,
@@ -98,6 +102,10 @@ public:
 	virtual SamplerType GetType() const = 0;
 	virtual std::string GetTag() const = 0;
 	virtual void RequestSamples(const SampleType sampleType, const u_int size);
+
+	// Number of pixel buckets for bucketed samplers (Sobol, Random),
+	// 0 for non-bucketed samplers
+	virtual u_int ComputeBucketCount() const { return 0; }
 
 	// index 0 and 1 are always image X and image Y
 	virtual float GetSample(const u_int index) = 0;
@@ -164,6 +172,29 @@ protected:
 	u_int requestedSamples;
 	// If samples 0 and 1 should be expressed in pixels
 	bool imageSamplesEnable;
+};
+
+//------------------------------------------------------------------------------
+// BucketCycleHalt
+//
+// Helper for render threads: decides when to stop on a halt condition. With
+// a bucketed sampler (Sobol, Random), the first halt detection only records
+// the current bucket cycle; the thread keeps rendering until the cycle
+// completes, so the tail positions of the bucket currently being dealt are
+// not left without their last sample (black-pixel grid when the halt lands
+// one transfer early). Non-bucketed samplers stop immediately.
+//------------------------------------------------------------------------------
+
+class BucketCycleHalt {
+public:
+	// Returns true when the render thread should stop
+	bool Check(Film &film, const Sampler *eyeSampler,
+		const SamplerSharedDataSPtr &sharedData);
+
+private:
+	bool pending = false;
+	u_int pass = 0;
+	u_int bucketCount = 0;
 };
 
 }
