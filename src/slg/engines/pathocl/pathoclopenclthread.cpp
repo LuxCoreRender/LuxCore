@@ -124,6 +124,33 @@ void PathOCLOpenCLRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 
 	const std::function<void()> pgicUpdateCallBack = std::bind(PGICUpdateCallBack, engine->compiledScene);
 
+	// Sobol bucket-cycle tracking for a clean halt: when the halt condition
+	// fires, finish the current bucket cycle before stopping, so the tail
+	// positions of the bucket currently being dealt are not left without
+	// their last sample (visible as a regular grid of black pixels when the
+	// halt lands one transfer early)
+	bool haltCyclePending = false;
+	u_int haltCyclePass = 0;
+	u_int sobolBucketCount = 0;
+
+	// slg::ocl::SobolSamplerSharedData layout: seedBase, bucketIndex, filmRegionPixelCount
+	const auto readSobolBucketIndex = [&]() -> u_int {
+		u_int sharedHdr[3];
+		intersectionDevice.EnqueueReadBuffer(samplerSharedDataBuff, CL_TRUE, sizeof(sharedHdr), sharedHdr);
+		return sharedHdr[1];
+	};
+	const auto computeSobolBucketCount = [&]() -> u_int {
+		const u_int bucketSize = engine->oclSampler->sobol.bucketSize;
+		const u_int tileSize = engine->oclSampler->sobol.tileSize;
+		const u_int overlapping = engine->oclSampler->sobol.overlapping;
+		const u_int *subRegion = engine->GetFilm().GetSubRegion();
+		const u_int subRegionWidth = subRegion[1] - subRegion[0] + 1;
+		const u_int subRegionHeight = subRegion[3] - subRegion[2] + 1;
+		const u_int tiletWidthCount = (subRegionWidth + tileSize - 1) / tileSize;
+		const u_int tileHeightCount = (subRegionHeight + tileSize - 1) / tileSize;
+		return overlapping * (tiletWidthCount * tileSize * tileHeightCount * tileSize + bucketSize - 1) / bucketSize;
+	};
+
 	while (!stop_token.stop_requested()) {
 		//if (threadIndex == 0)
 		//	SLG_LOG("[DEBUG] =================================");
@@ -206,8 +233,19 @@ void PathOCLOpenCLRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 			iterations = Min<u_int>(iterations + 1, 128);
 
 		// Check halt conditions
-		if (engine->GetFilm().GetConvergence() == 1.f)
-			break;
+		if (engine->GetFilm().GetConvergence() == 1.f) {
+			// With a bucketed sampler (Sobol), don't stop in the middle of a
+			// bucket cycle: keep rendering until the shared bucket counter
+			// completes the current cycle
+			if (engine->oclSampler->type != slg::ocl::SOBOL || !samplerSharedDataBuff)
+				break;
+			if (!haltCyclePending) {
+				sobolBucketCount = computeSobolBucketCount();
+				haltCyclePass = readSobolBucketIndex() / sobolBucketCount;
+				haltCyclePending = true;
+			} else if (readSobolBucketIndex() / sobolBucketCount > haltCyclePass)
+				break;
+		}
 
 		if (engine->photonGICache) {
                     if (engine->photonGICache->Update(threadIndex, engine->GetTotalEyeSPP(), pgicUpdateCallBack)) {
