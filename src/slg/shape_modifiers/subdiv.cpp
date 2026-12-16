@@ -1244,9 +1244,13 @@ float SubdivShape::MaxEdgeScreenSize(CameraConstRef camera, ExtTriangleMeshRef s
 // envelope survives across the several per-material-slot (matslot) SubdivShape
 // instances of that Shape.
 std::shared_ptr<SubdivEnvelopeCache> SubdivShape::GetEnvelopeCache() {
-	static std::shared_ptr<SubdivEnvelopeCache> cache;
-	if (!cache)
-		cache = std::make_shared<SubdivEnvelopeCache>();
+	// C++11 magic statics are thread-safe: the parallel ParseShapes can call
+	// this from several TBB workers at once. A plain "if (!cache)" check is a
+	// data race and can hand different cache objects (each with its own
+	// mutex) to different threads, breaking the mutual exclusion of the
+	// cache map below.
+	static const std::shared_ptr<SubdivEnvelopeCache> cache =
+		std::make_shared<SubdivEnvelopeCache>();
 	return cache;
 }
 
