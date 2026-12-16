@@ -350,6 +350,8 @@ luxrays::ShapeUPtr ApplyGroupModifier(
 	ShapeModifierUPtr shape = std::make_unique<GroupShape>(meshes, trans);
 	// Refine returns the Shape owning the produced mesh
 	ShapeUPtr result = shape->Refine(scene);
+	if (!result || result->GetSubmeshes().empty())
+		throw std::runtime_error("Shape modifier produced no submesh for shape: " + shapeName);
 	result->SetName(shapeName);
 	auto &mesh = result->GetSubmeshes()[0].get();
 	mesh.SetName(shapeName);
@@ -594,6 +596,9 @@ luxrays::ShapeUPtr CreateShapeModifier(
 			for (size_t i = r.begin(); i < r.end(); ++i)
 				subs[i] = modifiers[i]->Refine(scene);
 		});
+	for (const auto &sub : subs)
+		if (!sub)
+			throw std::runtime_error("Shape modifier produced no result shape: " + shapeName);
 	size_t totalVerts = 0;
 	for (const auto &sub : subs)
 		totalVerts += sub->GetVertices().Count();
@@ -626,6 +631,8 @@ luxrays::ShapeUPtr CreateShapeModifier(
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, subs.size()),
 		[&](const tbb::blocked_range<size_t> &r) {
 			for (size_t i = r.begin(); i < r.end(); ++i) {
+				if (subs[i]->GetSubmeshes().empty())
+					throw std::runtime_error("Shape modifier produced no submesh for shape: " + shapeName);
 				auto &srcMesh = subs[i]->GetSubmeshes()[0].get();
 				const size_t offset = offsets[i];
 				// Compose the submesh's own map (into its sub-shape buffer) with
@@ -777,6 +784,8 @@ luxrays::ShapeUPtr ParseDataImportingShape(
 
 	// Refine returns the Shape owning the produced mesh
 	ShapeUPtr result = shape->Refine(scene);
+	if (!result || result->GetSubmeshes().empty())
+		throw std::runtime_error("Shape modifier produced no submesh for shape: " + shapeName);
 	result->SetName(shapeName);
 	auto &mesh = result->GetSubmeshes()[0].get();
 	mesh.SetName(shapeName);
