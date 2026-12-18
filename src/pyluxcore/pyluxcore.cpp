@@ -1097,22 +1097,24 @@ static void Film_UpdateOutputUInt3(FilmImpl & film, const Film::FilmOutputType t
 
 //------------------------------------------------------------------------------
 
+// The films are taken by reference: taking them as std::unique_ptr would take
+// them away from Python and delete them after the call
 static void Film_AddFilm1(
-	std::unique_ptr<luxcore::detail::FilmImpl> film,
-	std::unique_ptr<luxcore::detail::FilmImpl> srcFilm
+	luxcore::detail::FilmImpl &film,
+	const luxcore::detail::FilmImpl &srcFilm
 ) {
-  film->AddFilm(*srcFilm);
+  film.AddFilm(srcFilm);
 }
 
 static void Film_AddFilm2(
-	std::unique_ptr<luxcore::detail::FilmImpl> film,
-	std::unique_ptr<luxcore::detail::FilmImpl> srcFilm,
+	luxcore::detail::FilmImpl &film,
+	const luxcore::detail::FilmImpl &srcFilm,
     const size_t srcOffsetX, const size_t srcOffsetY,
     const size_t srcWidth, const size_t srcHeight,
     const size_t dstOffsetX, const size_t dstOffsetY
 ) {
-	film->AddFilm(
-		*srcFilm, srcOffsetX, srcOffsetY, srcWidth,  srcHeight, dstOffsetX,  dstOffsetY
+	film.AddFilm(
+		srcFilm, srcOffsetX, srcOffsetY, srcWidth,  srcHeight, dstOffsetX,  dstOffsetY
 	);
 }
 
