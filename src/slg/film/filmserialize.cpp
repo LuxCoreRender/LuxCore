@@ -149,6 +149,12 @@ template<class Archive> void Film::load(Archive &ar, const u_int version) {
 
 	ar & initialized;
 
+	// The film denoiser is not saved, and the constructor used for loading
+	// (Film()) doesn't create it, but the film uses it unchecked (e.g.
+	// AddFilm()): create a new one, disabled. A loaded film so has no
+	// statistics for the BCD denoiser plugin
+	InitFilmDenoiser();
+
 	SetUpHW();
 }
 
