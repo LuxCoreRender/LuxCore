@@ -38,7 +38,11 @@ BOOST_CLASS_EXPORT_IMPLEMENT(slg::Film)
 void Film::SaveSerialized(const string &fileName, FilmRef  film) {
 	SerializationOutputFile sof(fileName);
 
-	sof.GetArchive() << film;
+	// Save a pointer, as LoadSerialized() reads one: in the archive an object
+	// saved by reference is laid out differently from one saved by pointer,
+	// and loading it fails with "class version"
+	const Film *filmPtr = &film;
+	sof.GetArchive() << filmPtr;
 
 	if (!sof.IsGood())
 		throw runtime_error("Error while saving serialized film: " + fileName);
@@ -50,8 +54,11 @@ void Film::SaveSerialized(const string &fileName, FilmRef  film) {
 FilmUPtr Film::LoadSerialized(const string &fileName) {
 	SerializationInputFile sif(fileName);
 
-	FilmUPtr film;
-	sif.GetArchive() >> film;
+	// Load a pointer, as SaveSerialized() saves one: a FilmUPtr read from the
+	// archive expects the smart pointer's own header there
+	Film *filmPtr = nullptr;
+	sif.GetArchive() >> filmPtr;
+	FilmUPtr film(filmPtr);
 
 	if (!sif.IsGood())
 		throw runtime_error("Error while loading serialized film: " + fileName);
