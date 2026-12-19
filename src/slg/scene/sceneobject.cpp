@@ -64,6 +64,7 @@ PropertiesUPtr SceneObject::ToProperties(const ExtMeshCache &extMeshCache,
 		extMeshCache.GetRealFileName(mesh) : extMeshCache.GetSequenceFileName(mesh);
 	props->Set(Property("scene.objects." + name + ".ply")(fileName));
 	props->Set(Property("scene.objects." + name + ".camerainvisible")(cameraInvisible));
+	props->Set(Property("scene.objects." + name + ".holdout")(holdout));
 	props->Set(Property("scene.objects." + name + ".id")(objID));
 
 	switch (GetMesh().GetType()) {

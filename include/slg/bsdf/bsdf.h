@@ -121,7 +121,8 @@ public:
 		return bool(ptr);
 	}
 	bool IsPhotonGIEnabled() const { return material->IsPhotonGIEnabled(); }
-	bool IsHoldout() const { return material->IsHoldout(); }
+	// True if the material or the scene object is a holdout
+	bool IsHoldout() const;
 	bool IsAlbedoEndPoint(const AlbedoSpecularSetting albedoSpecularSetting,
 		const float albedoSpecularGlossinessThreshold) const;
 	u_int GetObjectID() const;
