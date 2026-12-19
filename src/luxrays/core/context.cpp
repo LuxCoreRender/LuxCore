@@ -21,6 +21,8 @@
 #include <functional>
 #include <iosfwd>
 #include <memory>
+#include <mutex>
+#include <algorithm>
 #include <sstream>
 #include <stdexcept>
 
@@ -57,13 +59,22 @@ Context::Context(LuxRaysDebugHandler handler, PropertiesUPtr&& config)
 	useOutOfCoreBuffers = false;
 	verbose = cfg->Get(Property("context.verbose")(true)).Get<bool>();
 
-	// Get the list of devices available on the platform
+	// Get the list of devices available on the platform. The enumeration and
+	// its log output are performed only once (single-threaded, on the first
+	// Context creation); later Contexts reuse the cached descriptions, so the
+	// detection messages stay gathered and ordered even when several sessions
+	// are created in parallel (e.g. by the kernel cache fill).
+	static std::once_flag deviceDetectionOnce;
+	static std::vector<DeviceDescriptionSPtr> cachedDeviceDescriptions;
+	static std::vector<std::string> cachedOclPlatforms;
+	std::call_once(deviceDetectionOnce, [this]() {
+		std::vector<DeviceDescriptionUPtr> descs;
 
 	//--------------------------------------------------------------------------
 	// Add all native devices
 	//--------------------------------------------------------------------------
 
-	NativeIntersectionDeviceDescription::AddDeviceDescs(deviceDescriptions);
+	NativeIntersectionDeviceDescription::AddDeviceDescs(descs);
 
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 	//--------------------------------------------------------------------------
@@ -76,31 +87,22 @@ Context::Context(LuxRaysDebugHandler handler, PropertiesUPtr&& config)
 		vector<cl_platform_id> platforms;
 		OpenCLDeviceDescription::GetPlatformsList(platforms);
 
-		for (size_t i = 0; i < platforms.size(); ++i)
-			LR_LOG((*this), "OpenCL Platform " << i << ": " << OpenCLDeviceDescription::GetOCLPlatformName(platforms[i]));
-
-		const int openclPlatformIndex = cfg->Get(
-			Property("context.opencl.platform.index")(-1)
-		).Get<int>();
-
-		if (openclPlatformIndex < 0) {
-			if (platforms.size() > 0) {
-				// Just use all the platforms available
-				for (size_t i = 0; i < platforms.size(); ++i)
-					OpenCLDeviceDescription::AddDeviceDescs(
-						platforms[i], DEVICE_TYPE_OPENCL_ALL,
-						deviceDescriptions);
-			} else
-				LR_LOG((*this), "No OpenCL platform available");
-		} else {
-			if ((platforms.size() == 0) || (openclPlatformIndex >= (int)platforms.size()))
-				throw runtime_error("Unable to find an appropriate OpenCL platform");
-			else {
-				OpenCLDeviceDescription::AddDeviceDescs(
-					platforms[openclPlatformIndex],
-					DEVICE_TYPE_OPENCL_ALL, deviceDescriptions);
-			}
+		for (size_t i = 0; i < platforms.size(); ++i) {
+			const std::string platformName = OpenCLDeviceDescription::GetOCLPlatformName(platforms[i]);
+			cachedOclPlatforms.push_back(platformName);
+			LR_LOG((*this), "OpenCL Platform " << i << ": " << platformName);
 		}
+
+		// Always cache all the platforms; the optional platform selection
+		// (context.opencl.platform.index) is applied per Context below
+		if (platforms.size() > 0) {
+			// Just use all the platforms available
+			for (size_t i = 0; i < platforms.size(); ++i)
+				OpenCLDeviceDescription::AddDeviceDescs(
+					platforms[i], DEVICE_TYPE_OPENCL_ALL,
+					descs);
+		} else
+			LR_LOG((*this), "No OpenCL platform available");
 	}
 #else
 	LR_LOG((*this), "OpenCL support: disabled");
@@ -116,8 +118,7 @@ Context::Context(LuxRaysDebugHandler handler, PropertiesUPtr&& config)
 	if (isCudaAvilable) {
 		if(!cuDriverGetVersion) {
 			LR_LOG((*this), "Warning: No CUDA API available");
-			return;
-		}
+		} else {
 		LR_LOG((*this), "CUDA support: available");
 
 		int driverVersion;
@@ -134,15 +135,16 @@ Context::Context(LuxRaysDebugHandler handler, PropertiesUPtr&& config)
 			LR_LOG((*this), "Optix support: not available");
 		}
 
-		CUDADeviceDescription::AddDeviceDescs(deviceDescriptions);
+		CUDADeviceDescription::AddDeviceDescs(descs);
+		}
 	}
 #else
 	LR_LOG((*this), "CUDA support: disabled");
 #endif
 
 	// Print device info
-	for (size_t i = 0; i < deviceDescriptions.size(); ++i) {
-		DeviceDescriptionRPtr desc = deviceDescriptions[i];
+	for (size_t i = 0; i < descs.size(); ++i) {
+		DeviceDescriptionRPtr desc = descs[i];
 		LR_LOG((*this), "Device " << i << " name: " <<
 			desc->GetName());
 
@@ -173,6 +175,32 @@ Context::Context(LuxRaysDebugHandler handler, PropertiesUPtr&& config)
 					cudaDesc.GetCUDAComputeCapabilityMinor());
 		}
 #endif
+	}
+
+	// Move the enumerated descriptions into the cache (shared ownership)
+	for (auto &d : descs)
+		cachedDeviceDescriptions.push_back(std::move(d));
+	});
+
+	// Share the cached descriptions with this Context
+	deviceDescriptions = cachedDeviceDescriptions;
+
+	// Apply the optional OpenCL platform selection
+	const int openclPlatformIndex =
+		cfg->Get(
+		Property("context.opencl.platform.index")(-1)
+	).Get<int>();
+	if (openclPlatformIndex >= 0) {
+		if (cachedOclPlatforms.empty() || openclPlatformIndex >= (int)cachedOclPlatforms.size())
+			throw runtime_error("Unable to find an appropriate OpenCL platform");
+		const std::string selectedPlatform = cachedOclPlatforms[openclPlatformIndex];
+		deviceDescriptions.erase(
+			std::remove_if(deviceDescriptions.begin(), deviceDescriptions.end(),
+				[&selectedPlatform](const DeviceDescriptionSPtr &desc) {
+					return (desc->GetType() & DEVICE_TYPE_OPENCL_ALL) &&
+						static_cast<const OpenCLDeviceDescription &>(*desc).GetOpenCLPlatform() != selectedPlatform;
+				}),
+			deviceDescriptions.end());
 	}
 }
 
