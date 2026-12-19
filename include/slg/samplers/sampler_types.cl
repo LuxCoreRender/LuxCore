@@ -126,7 +126,11 @@ typedef enum {
 
 typedef struct {
 	SamplerType type;
-	union {
+	// Note: a struct (not an union) is used here because clspv (used to
+	// pre-compile the kernels in SPIR-V) rejects unions of structs in
+	// buffer-resident types. The members are still exclusive: only one of
+	// them is meaningful, as tagged by type above.
+	struct {
 		struct {
 			float adaptiveStrength, adaptiveUserImportanceWeight;
 			unsigned int bucketSize, tileSize, superSampling, overlapping;
