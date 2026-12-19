@@ -836,11 +836,11 @@ __constant float g[512+2][3]= {
 #define DOT(a,b) (a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
 
 #define setup(i,b0,b1,r0,r1) \
-        t = vec[i] + 10000.; \
+        t = vec[i] + 10000.f; \
         b0 = ((int)t) & 255; \
         b1 = (b0+1) & 255; \
         r0 = t - (int)t; \
-        r1 = r0 - 1.;
+        r1 = r0 - 1.f;
 
 OPENCL_FORCE_NOT_INLINE float noise3_perlin(float vec[3]) {
 	int bx0, bx1, by0, by1, bz0, bz1, b00, b10, b01, b11;
