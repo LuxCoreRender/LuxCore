@@ -18,6 +18,7 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include <boost/format.hpp>
 
@@ -883,7 +884,12 @@ void Scene::ParseShapes(const Properties &props) {
 	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, shapeTotal),
 		[&](const tbb::blocked_range<std::size_t> &r) {
 			for (std::size_t i = r.begin(); i < r.end(); ++i)
-				createShape(i);
+				// createShape() holds shape mutexes while it runs nested
+				// parallel loops. Without isolation, a thread waiting for a
+				// nested loop can pick up another iteration of this loop and
+				// lock a mutex held further up its own stack or by a thread
+				// doing the same: deadlock.
+				tbb::this_task_arena::isolate([&] { createShape(i); });
 		});
 
 	const double startTime = WallClockTime();
