@@ -131,7 +131,6 @@ set(LUXRAYS_SRCS
   ${PROJECT_SOURCE_DIR}/src/luxrays/utils/properties.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/utils/utils.cpp
   ${PROJECT_SOURCE_DIR}/deps/cuew/src/cuew.cpp
-  ${PROJECT_SOURCE_DIR}/deps/clew/src/clew.cpp
 )
 SOURCE_GROUP("Source Files\\LuxRays Library" FILES ${LUXRAYS_SRCS})
 
@@ -160,6 +159,10 @@ set(LUXRAYS_LIB_SRCS
 
 add_library(luxrays STATIC ${LUXRAYS_LIB_SRCS})
 add_definitions(-DCPP_API_EXPORTS ${VISIBILITY_FLAGS}) # for controlling visibility
+# OpenCL::OpenCL is PUBLIC: the public header luxrays/utils/ocl.h includes CL/cl.h
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(luxrays PUBLIC OpenCL::OpenCL)
+endif()
 target_link_libraries(luxrays PRIVATE
   embree::embree
   openimageio::openimageio

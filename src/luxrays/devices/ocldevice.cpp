@@ -91,7 +91,7 @@ void OpenCLDeviceDescription::GetPlatformsList(std::vector<cl_platform_id> &plat
 	CHECK_OCL_ERROR(clGetPlatformIDs(platformsCount, &platformsList[0], nullptr));
 }
 
-// From cl_khr_device_uuid, not defined by clew
+// From cl_khr_device_uuid, not defined by the OpenCL headers
 #if !defined(CL_DEVICE_UUID_KHR)
 #define CL_DEVICE_UUID_KHR 0x106A
 #endif

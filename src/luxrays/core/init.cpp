@@ -39,10 +39,13 @@ namespace luxrays {
 void Init() {
 
 #if !defined(LUXRAYS_DISABLE_OPENCL)
-	// Report OpenCL as available only if the OpenCL library can be loaded
-	isOpenCLAvilable = (clewInit() == CLEW_SUCCESS);
+	// The ICD loader is linked directly: report OpenCL as available only if
+	// at least one OpenCL platform is present
+	cl_uint platformCount = 0;
+	isOpenCLAvilable = (clGetPlatformIDs(0, nullptr, &platformCount) == CL_SUCCESS) &&
+			(platformCount > 0);
 	if (!isOpenCLAvilable)
-		std::cerr << "OpenCL disabled: OpenCL library not found\n";
+		std::cerr << "OpenCL disabled: no OpenCL platform found\n";
 #endif
 
 #if !defined(LUXRAYS_DISABLE_CUDA)
