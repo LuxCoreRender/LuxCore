@@ -978,7 +978,7 @@ bool Scene_DefineBlenderCurveStrands(luxcore::detail::SceneImpl* scene,
       filteredPoints.push_back(currPoint.z);
 
       validPointCount++;
-      /*
+
       if (useThicknessArray) {
         const float widthOffsetSteps = widthOffset * (pointsperStrand[strand] - 1);
 
@@ -989,11 +989,11 @@ bool Scene_DefineBlenderCurveStrands(luxcore::detail::SceneImpl* scene,
         else {
           // We are above the root, interpolate thickness
           const float normalizedPosition = ((float)step - widthOffsetSteps)
-            / (pointsPerStrand - 1 - widthOffsetSteps);
+            / (pointsperStrand[strand] - 1 - widthOffsetSteps);
           const float relativeThick = Lerp(normalizedPosition, rootWidth, tipWidth);
           thickness.push_back(relativeThick * strandDiameter);
         }
-      }*/
+      }
 
       if (useUVsArray) {
         filteredUVs.push_back(u);
@@ -1035,10 +1035,10 @@ bool Scene_DefineBlenderCurveStrands(luxcore::detail::SceneImpl* scene,
       // Can't make a segment with only one point, rollback
       for (int i = 0; i < pointStride; ++i)
         filteredPoints.pop_back();
-/*
+
       if (useThicknessArray)
         thickness.pop_back();
-*/
+
       if (useColorsArray) {
         for (int i = 0; i < colorStride; ++i)
           filteredColors.pop_back();
@@ -1111,11 +1111,11 @@ bool Scene_DefineBlenderCurveStrands(luxcore::detail::SceneImpl* scene,
   if (!allSegmentsEqual) {
     move(segments.begin(), segments.end(), strands.GetSegmentsArray());
   }
-  /*
+
   if (useThicknessArray) {
     move(thickness.begin(), thickness.end(), strands.GetThicknessArray());
   }
-  */
+
   if (useColorsArray) {
     move(filteredColors.begin(), filteredColors.end(), strands.GetColorsArray());
   }
