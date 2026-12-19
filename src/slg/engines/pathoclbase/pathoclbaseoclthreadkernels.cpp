@@ -164,20 +164,19 @@ void PathOCLBaseOCLRenderThread::InitKernels() {
 
 	SLG_LOG("[PathOCLBaseRenderThread::" << threadIndex << "] Compiling kernels ");
 
-	// On OpenCL devices, split the micro-kernels in single-kernel programs so
-	// that they can be compiled in parallel by the driver. It is worth because
-	// drivers running the compiler on the host (i.e. AMD, Intel) can compile
-	// multiple programs concurrently. NVIDIA users are expected to use the
-	// CUDA path (where the monolithic source is kept: nvrtc is fast and the
-	// driver serializes concurrent builds anyway).
+	// On OpenCL devices, split the micro-kernels in single-kernel programs:
+	// host-compiler drivers (i.e. AMD, Intel) build each program separately,
+	// which is more robust than building the whole monolithic source at once
+	// (some drivers fail or even abort on the large monolithic program).
+	// NVIDIA users are expected to use the CUDA path (where the monolithic
+	// source is kept: nvrtc is fast and the driver serializes concurrent
+	// builds anyway).
 	//
-	// The feature can be disabled with opencl.splitkernels.enable = 0 (e.g. in
-	// case of a driver deadlocking on concurrent builds).
+	// The feature can be disabled with opencl.splitkernels.enable = 0.
 	//
 	// If there is an embedded pre-compiled SPIR-V module for the monolithic
 	// source, the split is not used: all the kernels are loaded from the one
-	// program obtained by translating the SPIR-V module (there is nothing
-	// left to compile in parallel).
+	// program obtained by translating the SPIR-V module.
 	const bool isCUDADevice = (intersectionDevice.GetDeviceDesc().GetType() & DEVICE_TYPE_CUDA_ALL) != 0;
 	const bool hasEmbeddedSPIRV = intersectionDevice.HasEmbeddedSPIRV(kernelsParameters, fullKernelSource);
 	const bool splitKernels = !isCUDADevice && !hasEmbeddedSPIRV &&

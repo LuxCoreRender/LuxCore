@@ -25,8 +25,7 @@
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 
 #include <mutex>
-#include <atomic>
-#include <oneapi/tbb.h>
+
 #include "luxrays/utils/ocl.h"
 #include "luxrays/utils/oclhash.h"
 
@@ -47,8 +46,7 @@ public:
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource,
 		bool *cached, std::string *errorStr, bool *fromSPIRV = nullptr) = 0;
 
-	// Compile multiple kernel programs. The default implementation compiles
-	// them sequentially; derived classes may compile them in parallel.
+	// Compile multiple kernel programs sequentially
 	virtual std::vector<cl_program> CompileMultiple(
 		cl_context context, cl_device_id device,
 		const std::vector<std::tuple<std::vector<std::string>, std::string>> &kernels,
@@ -106,7 +104,7 @@ public:
 	}
 };
 
-// Thread-safe class for OpenCL kernel compilation with parallel support
+// Thread-safe class for OpenCL kernel compilation
 class oclKernelPersistentCache : public oclKernelCache {
 public:
 	oclKernelPersistentCache(const std::string &applicationName);
@@ -116,14 +114,10 @@ public:
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource,
 		bool *cached, std::string *errorStr, bool *fromSPIRV = nullptr);
 
-	// Parallel compilation support
-	//------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 
-	// Enable/disable parallel compilation
-	static void SetParallelCompilation(bool enable);
-	static bool IsParallelCompilationEnabled();
-
-	// Compile multiple kernels in parallel using TBB
+	// Compile multiple kernels sequentially (some OpenCL drivers abort the
+	// process when several programs are built concurrently)
 	virtual std::vector<cl_program> CompileMultiple(
 		cl_context context, cl_device_id device,
 		const std::vector<std::tuple<std::vector<std::string>, std::string>> &kernels,
@@ -168,9 +162,6 @@ private:
 	
 	// Thread safety
 	std::mutex cacheMutex;
-	
-	// Parallel compilation state
-	static std::atomic<bool> parallelCompilationEnabled;
 };
 
 }
