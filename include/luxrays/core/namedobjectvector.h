@@ -222,9 +222,6 @@ private:
 	// Merge tails if they crossed the geometric threshold. Caller must hold
 	// indexMtx (unique); called after each append.
 	void MergeIfNeededUnlocked() const;
-	// Rebuild the pending maps from the whole index vectors (used after a
-	// delete reset the sorted sizes to 0). Caller must hold indexMtx (unique).
-	void RebuildPendingUnlocked() const;
 	// Lookup helpers: binary search in the sorted prefix + O(1) lookup in the
 	// pending map. No locking inside: the public Find* wrap them in a shared
 	// lock, writers call them with the unique lock already held.

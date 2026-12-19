@@ -19,6 +19,7 @@
 #include <memory>
 #include <sstream>
 #include <algorithm>
+#include <limits>
 #include <tuple>
 
 #include <tbb/parallel_sort.h>
@@ -76,17 +77,6 @@ void NamedObjectVector::MergeIfNeededUnlocked() const {
 		ptrSortedSize = ptrIndex.size();
 		pendingPtr.clear();
 	}
-}
-
-void NamedObjectVector::RebuildPendingUnlocked() const {
-	pendingName.clear();
-	pendingPtr.clear();
-	pendingName.reserve(nameIndex.size());
-	pendingPtr.reserve(ptrIndex.size());
-	for (const auto &e : nameIndex)
-		pendingName.emplace(e.first, e.second);
-	for (const auto &e : ptrIndex)
-		pendingPtr.emplace(e.first, e.second);
 }
 
 // No locking inside: the public FindName/FindPtr wrap these in a shared lock;
@@ -150,6 +140,8 @@ bool NamedObjectVector::ErasePtrEntryUnlocked(const NamedObject *ptr) {
 		[](const auto &p, const NamedObject *v) { return p.first < v; });
 	if (it != mid && it->first == ptr) {
 		ptrIndex.erase(it);
+		// The sorted prefix is one entry shorter now
+		--ptrSortedSize;
 		return true;
 	}
 	return false;
@@ -307,61 +299,108 @@ NamedObjectUPtr NamedObjectVector::DeleteObj<NamedObject>(const string &name) {
 	if (objs.empty()) throw("Trying to delete an object in an empty container");
 
 	// Record index
-	auto removeObjIndex = *FindNameUnlocked(name);
-	auto lastObjIndex = objs.size() - 1;
+	const u_int removeObjIndex = *FindNameUnlocked(name);
+	const u_int lastObjIndex = objs.size() - 1;
 
-	NamedObject *removedPtr = objs[removeObjIndex].get();
+	// Find the entry of an object in an index vector: binary search in the
+	// sorted prefix, then scan the pending tail
+	auto findEntry = [](auto &index, const size_t sortedSize, const auto &key, const u_int objIndex) {
+		const auto mid = index.begin() + sortedSize;
+		auto it = std::lower_bound(index.begin(), mid, key,
+			[](const auto &p, const auto &v) { return p.first < v; });
+		for (; it != mid && it->first == key; ++it)
+			if (it->second == objIndex)
+				return it;
+		return std::find(mid, index.end(), std::make_pair(key, objIndex));
+	};
 
-	// Erase the removed object's name/ptr entries (prefix via binary search,
-	// pending tail via the pending maps). Deletion is rare, so afterwards we
-	// reset the sorted sizes to 0 and rebuild the pending maps from scratch
-	// to avoid any prefix-boundary bookkeeping bugs.
-	const uint64_t h = HashName(name);
-	{
-		auto mid = nameIndex.begin() + nameSortedSize;
-		auto it = std::lower_bound(nameIndex.begin(), mid, h,
-			[](const auto &p, uint64_t v) { return p.first < v; });
-		if (it != mid && it->first == h && it->second == removeObjIndex)
-			nameIndex.erase(it);
-		else {
-			for (size_t i = nameSortedSize; i < nameIndex.size(); ++i)
-				if (nameIndex[i].first == h && nameIndex[i].second == removeObjIndex) {
-					nameIndex.erase(nameIndex.begin() + i);
-					break;
-				}
-			pendingName.erase(h);
+	// Erase the entry of the removed object and, if the last object takes its
+	// place, update the entry of the last object. The order of the keys doesn't
+	// change, so the sorted prefix stays sorted.
+	auto updateIndex = [&](auto &index, size_t &sortedSize, auto &pending,
+			const auto &removeKey, const auto &lastKey) {
+		const auto removeIt = findEntry(index, sortedSize, removeKey, removeObjIndex);
+		if (removeIt < index.begin() + sortedSize)
+			--sortedSize;
+		index.erase(removeIt);
+
+		const auto pendingIt = pending.find(removeKey);
+		if (pendingIt != pending.end() && pendingIt->second == removeObjIndex)
+			pending.erase(pendingIt);
+
+		if (lastObjIndex != removeObjIndex) {
+			findEntry(index, sortedSize, lastKey, lastObjIndex)->second = removeObjIndex;
+
+			const auto pendingLastIt = pending.find(lastKey);
+			if (pendingLastIt != pending.end() && pendingLastIt->second == lastObjIndex)
+				pendingLastIt.value() = removeObjIndex;
 		}
-	}
-	ErasePtrEntryUnlocked(removedPtr);
+	};
 
-	if (lastObjIndex != removeObjIndex)
-	{
-		std::swap(objs[removeObjIndex], objs[lastObjIndex]);
-
-		// the last object moved to removeObjIndex: update its index entries
-		for (auto &e : nameIndex)
-			if (e.second == lastObjIndex)
-				e.second = removeObjIndex;
-		for (auto &e : ptrIndex)
-			if (e.second == lastObjIndex)
-				e.second = removeObjIndex;
-	}
+	const NamedObject *removePtr = objs[removeObjIndex].get();
+	const NamedObject *lastPtr = objs[lastObjIndex].get();
+	updateIndex(nameIndex, nameSortedSize, pendingName, HashName(name), HashName(lastPtr->GetName()));
+	updateIndex(ptrIndex, ptrSortedSize, pendingPtr, removePtr, lastPtr);
 
 	// remove last
+	std::swap(objs[removeObjIndex], objs[lastObjIndex]);
 	NamedObjectUPtr ret = std::move(objs.back());
 	objs.pop_back();
-	nameSortedSize = 0;
-	ptrSortedSize = 0;
-	RebuildPendingUnlocked();
-	return std::move(ret);
+	return ret;
 }
 
 
 void NamedObjectVector::DeleteObjs(const std::vector<string> &names) {
+	// Declared before the lock: the objects are destroyed after it is released
+	std::vector<NamedObjectUPtr> removedObjs;
+	std::unique_lock lock(indexMtx);
 
+	// Mark the objects to remove. Undefined and duplicated names are ignored.
+	constexpr u_int removed = std::numeric_limits<u_int>::max();
+	std::vector<u_int> newIndices(objs.size(), 0);
 	for (const string& name : names) {
-		DeleteObj<NamedObject>(name);
+		if (const u_int *index = FindNameUnlocked(name))
+			newIndices[*index] = removed;
 	}
+
+	// Compact the objects, keeping their order
+	u_int newSize = 0;
+	for (size_t i = 0; i < objs.size(); ++i) {
+		if (newIndices[i] == removed)
+			removedObjs.push_back(std::move(objs[i]));
+		else {
+			newIndices[i] = newSize;
+			if (newSize != i)
+				objs[newSize] = std::move(objs[i]);
+			++newSize;
+		}
+	}
+	if (removedObjs.empty())
+		return;
+	objs.resize(newSize);
+
+	// Update both indices in a single pass. The order of the remaining entries
+	// doesn't change, so the sorted prefixes stay sorted.
+	auto updateIndex = [&](auto &index, size_t &sortedSize) {
+		size_t newEntry = 0, newSortedSize = 0;
+		for (size_t i = 0; i < index.size(); ++i) {
+			const u_int newIndex = newIndices[index[i].second];
+			if (newIndex == removed)
+				continue;
+			index[newEntry++] = std::make_pair(index[i].first, newIndex);
+			if (i < sortedSize)
+				++newSortedSize;
+		}
+		index.resize(newEntry);
+		sortedSize = newSortedSize;
+	};
+	updateIndex(nameIndex, nameSortedSize);
+	updateIndex(ptrIndex, ptrSortedSize);
+
+	// Merge the pending tails, so that the pending maps can be dropped
+	EnsureSorted(true);
+	pendingName.clear();
+	pendingPtr.clear();
 }
 
 
