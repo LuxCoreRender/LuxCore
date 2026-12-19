@@ -27,6 +27,9 @@
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 #include "luxrays/devices/ocldevice.h"
 #include "luxrays/devices/cudadevice.h"
+#include "luxrays/core/geometry/ray.h"
+#include "luxrays/core/geometry/triangle.h"
+#include "luxrays/utils/strutils.h"
 
 #endif
 
@@ -89,6 +92,31 @@ OCLRenderEngine::OCLRenderEngine(RenderConfigRef rcfg,
 		throw runtime_error(ss.str().c_str());
 	}
 
+	//--------------------------------------------------------------------------
+	// Lower-bound estimate of the device memory the engine needs (film +
+	// per-task buffers + scene geometry). Used to skip OpenCL devices whose
+	// driver-reported capacity is clearly insufficient. Nothing is allocated
+	// to probe a device: capacity is read with clGetDeviceInfo only.
+	//--------------------------------------------------------------------------
+	const u_int filmWidth = cfg.Get(Property("film.width")(640)).Get<u_int>();
+	const u_int filmHeight = cfg.Get(Property("film.height")(480)).Get<u_int>();
+	const size_t filmPixels = (size_t)filmWidth * filmHeight;
+	// Film pixel (radiance float3 + alpha float) + per-task ray/hit buffers
+	size_t memNeed = filmPixels * (4 * sizeof(float) + sizeof(Ray) + sizeof(RayHit));
+	size_t largestBuffer = filmPixels * 4 * sizeof(float);
+
+	size_t totalVerts = 0, totalTris = 0;
+	auto &meshes = renderConfig.GetScene().GetExtMeshes();
+	for (u_int m = 0; m < meshes.GetSize(); ++m) {
+		auto &mesh = meshes.GetExtMesh(m);
+		totalVerts += mesh.GetTotalVertexCount();
+		totalTris += mesh.GetTotalTriangleCount();
+	}
+	const size_t vertsBytes = totalVerts * sizeof(Point);
+	const size_t trisBytes = totalTris * sizeof(Triangle);
+	memNeed += vertsBytes + 3 * trisBytes; // triangles + per-triangle normals/UVs/etc.
+	largestBuffer = std::max(largestBuffer, std::max(vertsBytes, trisBytes));
+
 	bool hasCUDADevice = false;
 	size_t cudaDeviceCount = 0;
 	for (size_t i = 0; i < descs.size(); ++i) {
@@ -115,6 +143,26 @@ OCLRenderEngine::OCLRenderEngine(RenderConfigRef rcfg,
 
 				selectedDeviceDescs.push_back(desc);
 				selected = true;
+			}
+		}
+
+		// Skip OpenCL devices that cannot hold the memory the engine needs.
+		// The check uses only driver-reported limits (CL_DEVICE_GLOBAL_MEM_SIZE
+		// / CL_DEVICE_MAX_MEM_ALLOC_SIZE) and the estimate above; a 20% headroom
+		// is kept for driver-internal allocations.
+		if (selected && (desc.GetType() & DEVICE_TYPE_OPENCL_ALL)) {
+			auto &oclDesc = dynamic_cast<OpenCLDeviceDescription &>(desc);
+			const size_t maxMem = oclDesc.GetMaxMemory();
+			const size_t maxAlloc = oclDesc.GetMaxMemoryAllocSize();
+
+			if (memNeed > maxMem * 4 / 5 || largestBuffer > maxAlloc) {
+				SLG_LOG("Skipping OpenCL device '" << desc.GetName()
+					<< "': insufficient device memory (need ~" << ToMemString(memNeed)
+					<< ", largest buffer " << ToMemString(largestBuffer)
+					<< "; device has " << ToMemString(maxMem)
+					<< ", max single alloc " << ToMemString(maxAlloc) << ")");
+				selectedDeviceDescs.pop_back();
+				selected = false;
 			}
 		}
 

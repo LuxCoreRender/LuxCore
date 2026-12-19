@@ -479,12 +479,18 @@ void OpenCLDevice::EnqueueKernel(HardwareDeviceKernelRPtr kernel,
 	size_t workGroupSizeArray[3];
 	ConvertHardwareRange(workGroupSize, workGroupSizeArray);
 
-	CHECK_OCL_ERROR(clEnqueueNDRangeKernel(oclQueue, oclDeviceKernel.oclKernel,
+	cl_int err = clEnqueueNDRangeKernel(oclQueue, oclDeviceKernel.oclKernel,
 			globalSize.dimensions,
 			nullptr,
 			globalSizeArray,
 			workGroupSizeArray,
-			0, nullptr, nullptr));
+			0, nullptr, nullptr);
+	if (err == CL_OUT_OF_RESOURCES)
+		throw runtime_error("OpenCL device '" + GetName() +
+				"' ran out of resources (CL_OUT_OF_RESOURCES) at kernel launch: "
+				"insufficient device memory or workgroup resources (global size " +
+				ToString(globalSizeArray[0]) + ", workgroup size " + ToString(workGroupSizeArray[0]) + ")");
+	CHECK_OCL_ERROR(err);
 }
 
 void OpenCLDevice::EnqueueReadBuffer(const HardwareDeviceBuffer *buff,
@@ -519,8 +525,14 @@ void OpenCLDevice::FlushQueue() {
 }
 
 void OpenCLDevice::FinishQueue() {
-	if (oclQueue)
-		CHECK_OCL_ERROR(clFinish(oclQueue));
+	if (oclQueue) {
+		cl_int err = clFinish(oclQueue);
+		if (err == CL_OUT_OF_RESOURCES)
+			throw runtime_error("OpenCL device '" + GetName() +
+					"' ran out of resources (CL_OUT_OF_RESOURCES) while executing queued kernels: "
+					"insufficient device memory or workgroup resources");
+		CHECK_OCL_ERROR(err);
+	}
 }
 
 //------------------------------------------------------------------------------
@@ -575,10 +587,27 @@ void OpenCLDevice::AllocBuffer(const cl_mem_flags clFlags, cl_mem *buff,
 		LR_LOG(deviceContext, "[Device " << GetName() << "] " << desc <<
 				" buffer size: " << ToMemString(size));
 
+	// Hard check against the driver-reported total device memory (20% headroom
+	// kept for driver-internal allocations): fail early with a clear message
+	// instead of an obscure CL_OUT_OF_RESOURCES at kernel launch time
+	if (GetUsedMemory() + size > deviceDesc.GetMaxMemory() * 4 / 5)
+		throw runtime_error("Insufficient memory on OpenCL device '" + GetName() +
+				"': allocating buffer '" + desc + "' of " + ToMemString(size) +
+				" would exceed 80% of CL_DEVICE_GLOBAL_MEM_SIZE (" +
+				ToMemString(deviceDesc.GetMaxMemory()) + "), already used " +
+				ToMemString(GetUsedMemory()));
+
 	cl_int error;
 	// The OpenCL API takes a non const host pointer but only reads the data
 	// (CL_MEM_COPY_HOST_PTR / CL_MEM_USE_HOST_PTR)
 	*buff = clCreateBuffer(oclContext, clFlags, size, const_cast<void *>(src), &error);
+	if (error == CL_OUT_OF_RESOURCES)
+		throw runtime_error("Insufficient memory on OpenCL device '" + GetName() +
+				"': clCreateBuffer failed with CL_OUT_OF_RESOURCES for buffer '" + desc +
+				"' of " + ToMemString(size) + " (CL_DEVICE_GLOBAL_MEM_SIZE=" +
+				ToMemString(deviceDesc.GetMaxMemory()) + ", CL_DEVICE_MAX_MEM_ALLOC_SIZE=" +
+				ToMemString(deviceDesc.GetMaxMemoryAllocSize()) + ", used " +
+				ToMemString(GetUsedMemory()) + ")");
 	CHECK_OCL_ERROR(error);
 
 	AllocMemory(OpenCLDeviceBuffer::GetSize(*buff));
