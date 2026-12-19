@@ -153,22 +153,9 @@ Vector calculateTriangleNormal(const ExtTriangleMesh &mesh, const Triangle &tri)
     return Normalize(Cross(edge1, edge2));
 }
 
-// Calculate dihedral angle between two adjacent triangles
-float calculateDihedralAngle(const Vector &normal1, const Vector &normal2,
-                           const Vector &edgeVector) {
-    // Calculate the angle between the two face normals
-    const float cosAngle = Dot(normal1, normal2);
-    const float angle = acosf(Clamp(cosAngle, -1.0f, 1.0f));
-
-    // Calculate the edge direction (normalized)
-    const Vector edgeDir = Normalize(edgeVector);
-
-    // Determine if the angle is convex or concave using cross product
-    const Vector crossProd = Cross(normal1, normal2);
-    const float sign = Dot(crossProd, edgeDir);
-
-    // Return the angle in the range [0, π]
-    return (sign >= 0) ? angle : M_PI - angle;
+// Use the unsigned angle so swapping the adjacent faces cannot change a crease.
+float calculateDihedralAngle(const Vector &normal1, const Vector &normal2) {
+    return acosf(Clamp(Dot(normal1, normal2), -1.0f, 1.0f));
 }
 
 // Process edges to determine sharpness based on dihedral angles
@@ -225,7 +212,6 @@ void processEdgesForSharpness(const ExtTriangleMesh &mesh,
                              float sharpnessThresholdRadians) {
 
 	auto triangles = mesh.GetTriangles();
-	auto vertices = mesh.GetVertices();
 
     // Clear any existing edge information
     edgeMap.clear();
@@ -269,9 +255,7 @@ void processEdgesForSharpness(const ExtTriangleMesh &mesh,
             const Vector normal1 = calculateTriangleNormal(mesh, tri1);
             const Vector normal2 = calculateTriangleNormal(mesh, tri2);
 
-            // Calculate edge vector
-            const Vector edgeVector = Vector(vertices[v1] - vertices[v0]);
-            const float dihedralAngle = calculateDihedralAngle(normal1, normal2, edgeVector);
+            const float dihedralAngle = calculateDihedralAngle(normal1, normal2);
 
             // Determine sharpness based on threshold
             if (dihedralAngle > sharpnessThresholdRadians) {
