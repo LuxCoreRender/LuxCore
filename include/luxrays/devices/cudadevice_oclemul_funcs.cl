@@ -30,9 +30,20 @@
 // get_global_id()
 //------------------------------------------------------------------------------
 
+#if defined(SLG_PATH_COMPACTION)
+// Set only while a micro-kernel runs on a list of tasks
+// (see pathoclbase_kernels_compaction.cl)
+__device__ uint *slgActiveTasks = 0;
+__device__ uint slgActiveTaskCount = 0;
+#endif
+
 __forceinline__ size_t get_global_id(const uint dimIndex) {
 	switch (dimIndex) {
 		case 0:
+#if defined(SLG_PATH_COMPACTION)
+			if (slgActiveTasks)
+				return slgActiveTasks[blockIdx.x * blockDim.x + threadIdx.x];
+#endif
 			return blockIdx.x * blockDim.x + threadIdx.x;
 		case 1:
 			return blockIdx.y * blockDim.y + threadIdx.y;

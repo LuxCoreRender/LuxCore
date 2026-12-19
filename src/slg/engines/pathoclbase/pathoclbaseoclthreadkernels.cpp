@@ -122,7 +122,14 @@ void PathOCLBaseOCLRenderThread::InitKernels() {
 			MachineEpsilon::GetMin(), MachineEpsilon::GetMax());
 
 	const string kernelSource = GetKernelSources();
-	const string microKernelSource = slg::ocl::KernelSource_pathoclbase_kernels_micro;
+	string microKernelSource = slg::ocl::KernelSource_pathoclbase_kernels_micro;
+
+	if (compactionMask) {
+		kernelsParameters.push_back("-D SLG_PATH_COMPACTION");
+		microKernelSource += slg::ocl::KernelSource_pathoclbase_kernels_compaction;
+		SLG_LOG("[PathOCLBaseRenderThread::" << threadIndex << "] Path compaction mask: " << compactionMask);
+	}
+
 	// The full source (i.e. including micro-kernels) is used for the hash and
 	// the debug dump
 	const string fullKernelSource = kernelSource + microKernelSource;
@@ -284,6 +291,14 @@ void PathOCLBaseOCLRenderThread::InitKernels() {
 		advancePathsWorkGroupSize = std::min(advancePathsWorkGroupSize, workGroupSize);
 	}
 
+	if (compactionMask) {
+		size_t workGroupSize;
+		std::tie(compactKernel, workGroupSize) =
+			CompileKernel(intersectionDevice, *programs[0], "AdvancePaths_COMPACT");
+		std::tie(compactEndKernel, workGroupSize) =
+			CompileKernel(intersectionDevice, *programs[0], "AdvancePaths_COMPACT_END");
+	}
+
 	SLG_LOG("[PathOCLBaseRenderThread::" << threadIndex
 			<< "] AdvancePaths_MK_* workgroup size: "
 			<< advancePathsWorkGroupSize
@@ -436,6 +451,11 @@ void PathOCLBaseOCLRenderThread::SetAllAdvancePathsKernelArgs(const u_int filmIn
 		SetAdvancePathsKernelArgs(advancePathsKernel_MK_NEXT_SAMPLE, filmIndex);
 	if (advancePathsKernel_MK_GENERATE_CAMERA_RAY)
 		SetAdvancePathsKernelArgs(advancePathsKernel_MK_GENERATE_CAMERA_RAY, filmIndex);
+
+	if (compactionMask) {
+		intersectionDevice.SetKernelArg(compactKernel, 0, tasksStateBuff);
+		intersectionDevice.SetKernelArg(compactKernel, 1, activeTasksBuff);
+	}
 }
 
 void PathOCLBaseOCLRenderThread::SetKernelArgs() {
@@ -459,24 +479,43 @@ void PathOCLBaseOCLRenderThread::SetKernelArgs() {
 	SetInitKernelArgs(0);
 }
 
+// Run a micro-kernel only on the tasks in the given state if the compaction is
+// enabled for it, otherwise on all tasks
+void PathOCLBaseOCLRenderThread::EnqueueCompactedKernel(HardwareDeviceKernelRPtr kernel,
+		const slg::ocl::pathoclbase::PathState state, const u_int maskBit) {
+	const HardwareDeviceRange taskRange(renderEngine->taskCount);
+	const HardwareDeviceRange workGroupRange(advancePathsWorkGroupSize);
+	const bool compact = (compactionMask & maskBit);
+
+	if (compact) {
+		intersectionDevice.SetKernelArg(compactKernel, 2, (u_int)state);
+		intersectionDevice.EnqueueKernel(compactKernel, taskRange, workGroupRange);
+	}
+
+	intersectionDevice.EnqueueKernel(kernel, taskRange, workGroupRange);
+
+	if (compact)
+		intersectionDevice.EnqueueKernel(compactEndKernel, workGroupRange, workGroupRange);
+}
+
 void PathOCLBaseOCLRenderThread::EnqueueAdvancePathsKernel() {
 	const u_int taskCount = renderEngine->taskCount;
 
 	// Micro kernels version
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_RT_NEXT_VERTEX,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
+	EnqueueCompactedKernel(advancePathsKernel_MK_RT_NEXT_VERTEX,
+			slg::ocl::pathoclbase::MK_RT_NEXT_VERTEX, 2u);
 	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_HIT_NOTHING,
 			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_HIT_OBJECT,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_RT_DL,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_DL_ILLUMINATE,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_DL_SAMPLE_BSDF,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
-	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_GENERATE_NEXT_VERTEX_RAY,
-			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
+	EnqueueCompactedKernel(advancePathsKernel_MK_HIT_OBJECT,
+			slg::ocl::pathoclbase::MK_HIT_OBJECT, 32u);
+	EnqueueCompactedKernel(advancePathsKernel_MK_RT_DL,
+			slg::ocl::pathoclbase::MK_RT_DL, 8u);
+	EnqueueCompactedKernel(advancePathsKernel_MK_DL_ILLUMINATE,
+			slg::ocl::pathoclbase::MK_DL_ILLUMINATE, 16u);
+	EnqueueCompactedKernel(advancePathsKernel_MK_DL_SAMPLE_BSDF,
+			slg::ocl::pathoclbase::MK_DL_SAMPLE_BSDF, 4u);
+	EnqueueCompactedKernel(advancePathsKernel_MK_GENERATE_NEXT_VERTEX_RAY,
+			slg::ocl::pathoclbase::MK_GENERATE_NEXT_VERTEX_RAY, 1u);
 	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_SPLAT_SAMPLE,
 			HardwareDeviceRange(taskCount), HardwareDeviceRange(advancePathsWorkGroupSize));
 	intersectionDevice.EnqueueKernel(advancePathsKernel_MK_NEXT_SAMPLE,

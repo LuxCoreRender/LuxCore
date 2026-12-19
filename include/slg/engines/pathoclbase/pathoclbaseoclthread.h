@@ -188,6 +188,8 @@ protected:
 	);
 
 	void EnqueueAdvancePathsKernel();
+	void EnqueueCompactedKernel(luxrays::HardwareDeviceKernelRPtr kernel,
+			const slg::ocl::pathoclbase::PathState state, const u_int maskBit);
 
 	static luxrays::oclKernelCache *AllocKernelCache(const std::string &type);
 	static void GetKernelParamters(std::vector<std::string> &params,
@@ -256,6 +258,7 @@ protected:
 	luxrays::HardwareDeviceBuffer *tasksBuff;
 	luxrays::HardwareDeviceBuffer *tasksDirectLightBuff;
 	luxrays::HardwareDeviceBuffer *tasksStateBuff;
+	luxrays::HardwareDeviceBuffer *activeTasksBuff;
 	luxrays::HardwareDeviceBuffer *samplerSharedDataBuff;
 	luxrays::HardwareDeviceBuffer *samplesBuff;
 	luxrays::HardwareDeviceBuffer *sampleDataBuff;
@@ -287,6 +290,11 @@ protected:
 	luxrays::HardwareDeviceKernelUPtr advancePathsKernel_MK_NEXT_SAMPLE;
 	luxrays::HardwareDeviceKernelUPtr advancePathsKernel_MK_GENERATE_CAMERA_RAY;
 	size_t advancePathsWorkGroupSize;
+
+	// Path compaction (CUDA only), allocated only when enabled
+	luxrays::HardwareDeviceKernelUPtr compactKernel;
+	luxrays::HardwareDeviceKernelUPtr compactEndKernel;
+	u_int compactionMask;
 
 	std::unique_ptr<slg::ocl::pathoclbase::GPUTaskStats[]> gpuTaskStats;
 

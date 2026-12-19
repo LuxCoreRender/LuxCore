@@ -281,6 +281,7 @@ PropertiesUPtr PathOCLRenderEngine::ToProperties(const Properties &cfg) {
 			cfg.Get(GetDefaultProps()->Get("renderengine.type")) <<
 			PathTracer::ToProperties(cfg) <<
 			cfg.Get(GetDefaultProps()->Get("pathocl.pixelatomics.enable")) <<
+			cfg.Get(GetDefaultProps()->Get("pathocl.compaction.mask")) <<
 			cfg.Get(GetDefaultProps()->Get("opencl.task.count")) <<
 			Sampler::ToProperties(cfg) <<
 			PhotonGICache::ToProperties(cfg);
@@ -299,6 +300,7 @@ PropertiesUPtr PathOCLRenderEngine::GetDefaultProps() {
 			Property("renderengine.type")(GetObjectTag()) <<
 			PathTracer::GetDefaultProps() <<
 			Property("pathocl.pixelatomics.enable")(true) <<
+			Property("pathocl.compaction.mask")(0u) <<
 			Property("opencl.task.count")("AUTO") <<
 			PhotonGICache::GetDefaultProps();
 

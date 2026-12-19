@@ -27,6 +27,7 @@ extern std::string KernelSource_pathoclbase_funcs;
 extern std::string KernelSource_pathoclbase_datatypes;
 extern std::string KernelSource_pathoclbase_funcs;
 extern std::string KernelSource_pathoclbase_kernels_micro;
+extern std::string KernelSource_pathoclbase_kernels_compaction;
 extern std::string KernelSource_tilepathocl_datatypes;
 extern std::string KernelSource_tilepathocl_funcs;
 extern std::string KernelSource_tilepathocl_sampleresult_funcs;

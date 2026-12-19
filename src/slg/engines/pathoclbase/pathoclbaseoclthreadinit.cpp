@@ -358,6 +358,19 @@ void PathOCLBaseOCLRenderThread::InitGPUTaskBuffer() {
 	//--------------------------------------------------------------------------
 
 	intersectionDevice.AllocBufferRW(&tasksStateBuff, nullptr, sizeof(slg::ocl::pathoclbase::GPUTaskState) * taskCount, "GPUTaskState");
+
+	//--------------------------------------------------------------------------
+	// Allocate activeTasksBuff
+	//--------------------------------------------------------------------------
+
+	// Path compaction is available only for PATHOCL on CUDA devices
+	compactionMask = 0;
+	if ((renderEngine->GetType() == PATHOCL) &&
+			(intersectionDevice.GetDeviceDesc().GetType() & DEVICE_TYPE_CUDA_ALL))
+		compactionMask = renderEngine->renderConfig.GetConfig().Get(
+				Property("pathocl.compaction.mask")(0u)).Get<u_int>() & 63u;
+	if (compactionMask)
+		intersectionDevice.AllocBufferRW(&activeTasksBuff, nullptr, sizeof(u_int) * taskCount, "ActiveTasks");
 }
 
 void PathOCLBaseOCLRenderThread::InitSamplerSharedDataBuffer() {
