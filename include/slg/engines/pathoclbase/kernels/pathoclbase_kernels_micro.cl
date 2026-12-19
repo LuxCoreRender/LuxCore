@@ -24,6 +24,18 @@
 
 //#define DEBUG_PRINTF_KERNEL_NAME 1
 
+// With path compaction, get_global_id(0) is the index of a listed task, so
+// RETURN_IF_NOT_LISTED() must be used before it. THREAD_INDEX() covers all tasks.
+#if defined(SLG_PATH_COMPACTION)
+#define THREAD_INDEX() (blockIdx.x * blockDim.x + threadIdx.x)
+#define RETURN_IF_NOT_LISTED() \
+	if (slgActiveTasks && (THREAD_INDEX() >= slgActiveTaskCount)) \
+		return
+#else
+#define THREAD_INDEX() get_global_id(0)
+#define RETURN_IF_NOT_LISTED()
+#endif
+
 //------------------------------------------------------------------------------
 // Evaluation of the Path finite state machine.
 //
@@ -34,11 +46,13 @@
 __kernel void AdvancePaths_MK_RT_NEXT_VERTEX(
 		KERNEL_ARGS
 		) {
+	// This has to be done by the first kernel to run after RT kernel, for all
+	// tasks and not only for the listed ones
+	sampleResultsBuff[THREAD_INDEX()].rayCount += 1;
+
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 	__global SampleResult *sampleResult = &sampleResultsBuff[gid];
-
-	// This has to be done by the first kernel to run after RT kernel
-	sampleResult->rayCount += 1;
 
 	// Read the path state
 	__global GPUTaskState *taskState = &tasksState[gid];
@@ -204,6 +218,7 @@ __kernel void AdvancePaths_MK_HIT_NOTHING(
 __kernel void AdvancePaths_MK_HIT_OBJECT(
 		KERNEL_ARGS
 		) {
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 
 	// Read the path state
@@ -450,6 +465,7 @@ __kernel void AdvancePaths_MK_HIT_OBJECT(
 __kernel void AdvancePaths_MK_RT_DL(
 		KERNEL_ARGS
 		) {
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 
 	// Read the path state
@@ -562,6 +578,7 @@ __kernel void AdvancePaths_MK_RT_DL(
 __kernel void AdvancePaths_MK_DL_ILLUMINATE(
 		KERNEL_ARGS
 		) {
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 
 	// Read the path state
@@ -643,6 +660,7 @@ __kernel void AdvancePaths_MK_DL_ILLUMINATE(
 __kernel void AdvancePaths_MK_DL_SAMPLE_BSDF(
 		KERNEL_ARGS
 		) {
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 
 	// Read the path state
@@ -723,6 +741,7 @@ __kernel void AdvancePaths_MK_DL_SAMPLE_BSDF(
 __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 		KERNEL_ARGS
 		) {
+	RETURN_IF_NOT_LISTED();
 	const size_t gid = get_global_id(0);
 
 	// Read the path state
