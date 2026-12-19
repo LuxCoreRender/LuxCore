@@ -53,7 +53,10 @@ typedef struct {
 typedef struct {
 	TextureMapping2DType type;
 	unsigned int dataIndex;
-	union {
+	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
+	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by the mapping type.
+	struct {
 		UVMapping2DParam uvMapping2D;
 		UVRandomMapping2DParam uvRandomMapping2D;
 	};
@@ -93,7 +96,10 @@ typedef struct {
 typedef struct {
 	TextureMapping3DType type;
 	Transform worldToLocal;
-	union {
+	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
+	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by the mapping type.
+	struct {
 		UVMapping3DParam uvMapping3D;
 		// GlobalMapping3D has no additional parameters
 		// LocalMapping3D has no additional parameters

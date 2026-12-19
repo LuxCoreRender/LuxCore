@@ -496,7 +496,10 @@ typedef struct {
 	unsigned int evalSpectrumOpStartIndex, evalSpectrumOpLength;
 	unsigned int evalBumpOpStartIndex, evalBumpOpLength;
 
-	union {
+	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
+	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by TextureType type above.
+	struct {
 		BlenderBlendTexParam blenderBlend;
  		BlenderCloudsTexParam blenderClouds;
 		BlenderDistortedNoiseTexParam blenderDistortedNoise;

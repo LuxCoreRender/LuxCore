@@ -46,7 +46,10 @@ typedef struct {
 typedef struct {
 	FilterType type;
 
-	union {
+	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
+	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by the filter type.
+	struct {
 		// Nothing to store for NONE filter
 		struct {
 			float widthX, widthY;
