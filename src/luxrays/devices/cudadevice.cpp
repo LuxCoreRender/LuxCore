@@ -478,7 +478,7 @@ void CUDADevice::EnqueueKernel(HardwareDeviceKernelRPtr kernel,
 			blockX, blockY, blockZ,  // blocks
 			threadX, threadY, threadZ,  // threads
 			0, 0,
-			&cudaDeviceKernel.args[0],
+			cudaDeviceKernel.args.data(),
 			nullptr));
 }
 
