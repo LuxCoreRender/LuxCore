@@ -22,9 +22,9 @@
 #include <string.h>
 #include <fstream>
 #include <mutex>
-#include <atomic>
+#include <unordered_map>
+#include <cstdlib>
 #include <vector>
-#include <oneapi/tbb.h>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -37,11 +37,6 @@
 #include "luxrays/utils/config.h"
 
 namespace luxrays {
-
-
-
-// Static members for parallel compilation
-std::atomic<bool> oclKernelPersistentCache::parallelCompilationEnabled(false);
 
 // OpenCL vendor detection
 std::string GetOpenCLVendor(cl_device_id device) {
@@ -236,16 +231,8 @@ cl_program oclKernelCache::ForcedCompile(cl_context context, cl_device_id device
 // Embedded pre-compiled SPIR-V module translation
 //------------------------------------------------------------------------------
 
-typedef cl_program (CL_API_CALL *PFN_clCreateProgramWithIL)(cl_context,
-	const void *, std::size_t, cl_int *);
-
-// Translate the embedded pre-compiled SPIR-V module (if any) matching the
-// kernel. It returns nullptr if there is no embedded module, if the device
-// doesn't support the SPIR-V ingestion or if the translation fails; the caller
-// falls back to the compilation of the source.
-bool oclKernelPersistentCache::SupportsSPIRVIngestion(cl_device_id device,
-		cl_platform_id *platform) {
-	// Check if the device supports the ingestion of SPIR-V modules
+// Check only the cl_khr_il_program extension advertisement
+bool oclKernelPersistentCache::HasSPIRVILProgramExtension(cl_device_id device) {
 	cl_int error;
 	std::size_t extSize;
 	error = clGetDeviceInfo(device, CL_DEVICE_EXTENSIONS, 0, nullptr, &extSize);
@@ -253,29 +240,75 @@ bool oclKernelPersistentCache::SupportsSPIRVIngestion(cl_device_id device,
 		return false;
 	std::vector<char> extStr(extSize);
 	error = clGetDeviceInfo(device, CL_DEVICE_EXTENSIONS, extSize, &extStr[0], nullptr);
-	if (error != CL_SUCCESS || !strstr(&extStr[0], "cl_khr_il_program"))
+	return error == CL_SUCCESS && strstr(&extStr[0], "cl_khr_il_program") != nullptr;
+}
+
+// The device supports the ingestion of SPIR-V modules if it advertises the
+// cl_khr_il_program extension (clCreateProgramWithIL is declared by CL/cl.h
+// and linked directly from the ICD loader)
+bool oclKernelPersistentCache::SupportsSPIRVIngestion(cl_device_id device) {
+	return HasSPIRVILProgramExtension(device);
+}
+
+#ifndef LUXRAYS_SPIRV_PROBE_EXECUTABLE
+#define LUXRAYS_SPIRV_PROBE_EXECUTABLE ""
+#endif
+
+// Probe, once per device+module and in a child process, whether the driver
+// can actually build the embedded SPIR-V module from IL. Advertising
+// cl_khr_il_program does not guarantee that the driver can build the module:
+// some drivers (e.g. Intel IGC on large modules) abort the whole process
+// instead of returning a build error, so the probe runs in the
+// spirv-ingest-probe helper process and its verdict is cached.
+bool oclKernelPersistentCache::ProbeSPIRVIngestionOnDevice(cl_device_id device,
+		const std::string &hash) {
+	static std::mutex probeMutex;
+	static std::unordered_map<std::string, bool> probeVerdicts;
+
+	char devName[512] = { 0 };
+	if (clGetDeviceInfo(device, CL_DEVICE_NAME, sizeof(devName), devName, nullptr) != CL_SUCCESS)
+		return false;
+	const std::string key = std::string(devName) + "\n" + hash;
+	{
+		std::lock_guard<std::mutex> lock(probeMutex);
+		const auto it = probeVerdicts.find(key);
+		if (it != probeVerdicts.end())
+			return it->second;
+	}
+
+	std::size_t spvSize;
+	const unsigned char *spvData = GetEmbeddedSPIRVModule(hash, &spvSize);
+	if (!spvData)
 		return false;
 
-	cl_platform_id devPlatform;
-	error = clGetDeviceInfo(device, CL_DEVICE_PLATFORM, sizeof(cl_platform_id), &devPlatform, nullptr);
-	if (error != CL_SUCCESS)
-		return false;
+	// Write the module to a temporary file for the child process
+	const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+	const std::filesystem::path spvPath = tmpDir / ("luxrays-spirv-probe-" + hash + ".spv");
+	const std::filesystem::path logPath = tmpDir / ("luxrays-spirv-probe-" + hash + ".log");
+	{
+		std::ofstream file(spvPath, std::ios::out | std::ios::binary | std::ios::trunc);
+		if (!file)
+			return false;
+		file.write(reinterpret_cast<const char *>(spvData), spvSize);
+	}
 
-	// clCreateProgramWithIL is provided by the cl_khr_il_program extension
-	// with OpenCL < 2.1
-	if (!clGetExtensionFunctionAddressForPlatform(devPlatform, "clCreateProgramWithIL"))
-		return false;
+	const std::string cmd = "\"" + std::string(LUXRAYS_SPIRV_PROBE_EXECUTABLE) + "\" \"" +
+		spvPath.string() + "\" \"" + devName + "\" > \"" + logPath.string() + "\" 2>&1";
+	const int rc = std::system(cmd.c_str());
+	std::filesystem::remove(spvPath);
 
-	if (platform)
-		*platform = devPlatform;
-	return true;
+	const bool ok = (rc == 0);
+	{
+		std::lock_guard<std::mutex> lock(probeMutex);
+		probeVerdicts[key] = ok;
+	}
+	return ok;
 }
 
 static cl_program CompileFromEmbeddedSPIRV(cl_context context, cl_device_id device,
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource) {
 	// Check if the device supports the ingestion of SPIR-V modules
-	cl_platform_id platform;
-	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(device, &platform))
+	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(device))
 		return nullptr;
 
 	// Check if there is an embedded pre-compiled SPIR-V module for this kernel
@@ -287,13 +320,13 @@ static cl_program CompileFromEmbeddedSPIRV(cl_context context, cl_device_id devi
 	if (!spvData)
 		return nullptr;
 
-	auto clCreateProgramWithILFn = (PFN_clCreateProgramWithIL)
-		clGetExtensionFunctionAddressForPlatform(platform, "clCreateProgramWithIL");
-	if (!clCreateProgramWithILFn)
+	// Check, in a child process, that the driver can actually build this
+	// module from IL (some drivers abort the process on it)
+	if (!oclKernelPersistentCache::ProbeSPIRVIngestionOnDevice(device, hash))
 		return nullptr;
 
 	cl_int error;
-	cl_program program = clCreateProgramWithILFn(context, spvData, spvSize, &error);
+	cl_program program = clCreateProgramWithIL(context, spvData, spvSize, &error);
 	if (error != CL_SUCCESS)
 		return nullptr;
 
@@ -316,8 +349,6 @@ std::filesystem::path oclKernelPersistentCache::GetCacheDir(const std::string &a
 }
 
 oclKernelPersistentCache::oclKernelPersistentCache(const std::string &applicationName) {
-	// Enable parallel compilation by default
-	SetParallelCompilation(true);
 	appName = applicationName;
 
 	// Crate the cache directory
@@ -406,13 +437,13 @@ cl_program oclKernelPersistentCache::Compile(cl_context context, cl_device_id de
 					std::vector<const unsigned char *> bins(1);
 					bins[0] = (unsigned char *)&kernelBin[0];
 					cl_int error;
-					cachedProgram = clCreateProgramWithBinary(context, 1, &device, &kernelSize, 
+					cachedProgram = clCreateProgramWithBinary(context, 1, &device, &kernelSize,
 							&bins[0], nullptr, &error);
 					CHECK_OCL_ERROR(error);
-					
+
 					error = clBuildProgram(cachedProgram, 1, &device, nullptr, nullptr, nullptr);
 					CHECK_OCL_ERROR(error);
-					
+
 					if (cached)
 						*cached = true;
 				}
@@ -491,16 +522,9 @@ cl_program oclKernelPersistentCache::Compile(cl_context context, cl_device_id de
 }
 
 //------------------------------------------------------------------------------
-// Parallel compilation system using TBB
+// Multiple kernels compilation (sequential: some OpenCL drivers, e.g. Intel
+// IGC, abort the whole process when several programs are built concurrently)
 //------------------------------------------------------------------------------
-
-void oclKernelPersistentCache::SetParallelCompilation(bool enable) {
-	parallelCompilationEnabled = enable;
-}
-
-bool oclKernelPersistentCache::IsParallelCompilationEnabled() {
-	return parallelCompilationEnabled;
-}
 
 std::vector<cl_program> oclKernelPersistentCache::CompileMultiple(
 		cl_context context, cl_device_id device,
@@ -510,48 +534,22 @@ std::vector<cl_program> oclKernelPersistentCache::CompileMultiple(
 
 	std::vector<cl_program> programs(kernels.size(), nullptr);
 
-	if (!IsParallelCompilationEnabled() || kernels.empty()) {
-		// Fallback to sequential compilation
-		if (cached) cached->resize(kernels.size());
-		if (errors) errors->resize(kernels.size());
-		if (fromSPIRV) fromSPIRV->resize(kernels.size());
-
-		for (std::size_t i = 0; i < kernels.size(); ++i) {
-			const auto &[params, source] = kernels[i];
-			bool isCached = false;
-			bool isFromSPIRV = false;
-			std::string error;
-
-			programs[i] = Compile(context, device, params, source, &isCached, &error, &isFromSPIRV);
-
-			if (cached) (*cached)[i] = isCached;
-			if (errors) (*errors)[i] = error;
-			if (fromSPIRV) (*fromSPIRV)[i] = isFromSPIRV;
-		}
-
-		return programs;
-	}
-
-	// Parallel compilation using TBB
 	if (cached) cached->resize(kernels.size());
 	if (errors) errors->resize(kernels.size());
 	if (fromSPIRV) fromSPIRV->resize(kernels.size());
 
-	tbb::parallel_for(tbb::blocked_range<std::size_t>(0, kernels.size()),
-		[&](const tbb::blocked_range<std::size_t> &range) {
-			for (std::size_t i = range.begin(); i < range.end(); ++i) {
-				const auto &[params, source] = kernels[i];
-				bool isCached = false;
-				bool isFromSPIRV = false;
-				std::string error;
+	for (std::size_t i = 0; i < kernels.size(); ++i) {
+		const auto &[params, source] = kernels[i];
+		bool isCached = false;
+		bool isFromSPIRV = false;
+		std::string error;
 
-				programs[i] = Compile(context, device, params, source, &isCached, &error, &isFromSPIRV);
+		programs[i] = Compile(context, device, params, source, &isCached, &error, &isFromSPIRV);
 
-				if (cached) (*cached)[i] = isCached;
-				if (errors) (*errors)[i] = error;
-				if (fromSPIRV) (*fromSPIRV)[i] = isFromSPIRV;
-			}
-		});
+		if (cached) (*cached)[i] = isCached;
+		if (errors) (*errors)[i] = error;
+		if (fromSPIRV) (*fromSPIRV)[i] = isFromSPIRV;
+	}
 
 	return programs;
 }

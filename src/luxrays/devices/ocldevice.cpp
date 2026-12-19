@@ -342,7 +342,7 @@ std::vector<HardwareDeviceProgramUPtr> OpenCLDevice::CompilePrograms(
 	}
 
 	LR_LOG(deviceContext, "[" << requests.size() << " programs] OpenCL compiler: " << GetOpenCLCompilerInfo(deviceDesc.GetOCLDevice()));
-	LR_LOG(deviceContext, "[" << requests.size() << " programs] Compiling kernels in parallel");
+	LR_LOG(deviceContext, "[" << requests.size() << " programs] Compiling kernels sequentially");
 
 	std::vector<bool> cached;
 	std::vector<bool> fromSPIRV;
