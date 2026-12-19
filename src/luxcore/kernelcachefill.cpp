@@ -24,6 +24,7 @@
 #include "luxcore/luxcore.h"
 #include "luxcore/luxcoreimpl.h"
 #include "slg/slg.h"
+#include "luxrays/core/context.h"
 #include "luxrays/utils/buffer.h"
 
 using namespace std;
@@ -376,6 +377,13 @@ static void KernelCacheFillImpl(
 			cfgProps << config.Get("opencl.devices.select");
 
 		engineConfigs.emplace_back(renderEngineType, std::move(cfgProps));
+	}
+
+	// Trigger the (once-only, single-threaded) hardware device detection and
+	// its logging before the parallel compilation, so that the detection
+	// messages are gathered and ordered instead of interleaved
+	{
+		luxrays::Context detectionContext(slg::LuxRays_DebugHandler, nullptr);
 	}
 
 	// Parallel kernel compilation using TBB

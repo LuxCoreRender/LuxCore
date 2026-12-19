@@ -202,7 +202,7 @@ private:
 	LuxRaysDebugHandler debugHandler;
 
 	DataSetSPtr currentDataSet;
-	std::vector<DeviceDescriptionUPtr> deviceDescriptions;  // Owner
+	std::vector<DeviceDescriptionSPtr> deviceDescriptions;  // Shared with the once-only detection cache
 
 	// All intersection devices - Owner container
 	std::vector<std::reference_wrapper<IntersectionDevice>> idevices;
