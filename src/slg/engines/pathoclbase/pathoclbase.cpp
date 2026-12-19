@@ -371,8 +371,8 @@ void PathOCLBaseRenderEngine::StartLockLess() {
 	//--------------------------------------------------------------------------
 
 	SLG_LOG("Starting "<< oclRenderThreadCount << " OpenCL render threads");
-	// A device whose kernels fail to compile (e.g. an OpenCL device without
-	// real double-precision support) must not abort the whole render: skip it
+	// A device whose kernels fail to compile must not abort the whole
+	// render: skip it
 	std::vector<PathOCLBaseOCLRenderThread *> compiledThreads;
 	std::vector<std::reference_wrapper<luxrays::IntersectionDevice>> compiledIntersectionDevices;
 	for (size_t i = 0; i < oclRenderThreadCount; ++i) {

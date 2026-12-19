@@ -84,7 +84,7 @@ OPENCL_FORCE_INLINE void VelvetMaterial_Evaluate(__global const Material* restri
 	const float A2 = Texture_GetFloatValue(material->velvet.p2TexIndex, hitPoint TEXTURES_PARAM);
 	const float A3 = Texture_GetFloatValue(material->velvet.p3TexIndex, hitPoint TEXTURES_PARAM);
 
-	float p = 1.0f + A1 * cosv + A2 * 0.5f * (B * cosv - 1.0f) + A3 * 0.5 * (5.0f * cosv * cosv * cosv - B);
+	float p = 1.0f + A1 * cosv + A2 * 0.5f * (B * cosv - 1.0f) + A3 * 0.5f * (5.0f * cosv * cosv * cosv - B);
 	p = p / (4.0f * M_PI_F);
  
 	const float delta = Texture_GetFloatValue(material->velvet.thicknessTexIndex, hitPoint TEXTURES_PARAM);
@@ -138,7 +138,7 @@ OPENCL_FORCE_INLINE void VelvetMaterial_Sample(__global const Material* restrict
 	const float A2 = Texture_GetFloatValue(material->velvet.p2TexIndex, hitPoint TEXTURES_PARAM);
 	const float A3 = Texture_GetFloatValue(material->velvet.p3TexIndex, hitPoint TEXTURES_PARAM);
 
-	float p = 1.0f + A1 * cosv + A2 * 0.5f * (B * cosv - 1.0f) + A3 * 0.5 * (5.0f * cosv * cosv * cosv - B);
+	float p = 1.0f + A1 * cosv + A2 * 0.5f * (B * cosv - 1.0f) + A3 * 0.5f * (5.0f * cosv * cosv * cosv - B);
 	p = p / (4.0f * M_PI_F);
  
 	const float delta = Texture_GetFloatValue(material->velvet.thicknessTexIndex, hitPoint TEXTURES_PARAM);

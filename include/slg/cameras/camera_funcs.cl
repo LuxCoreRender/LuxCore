@@ -357,7 +357,7 @@ OPENCL_FORCE_INLINE void EnvironmentCamera_GenerateRayImpl(
 	PathVolumeInfo_StartVolume(volInfo, cameraBase->volumeIndex);
 
 	const float theta = M_PI_F * (filmHeight - filmY) / filmHeight;
-	const float phi = Radians(360.f - ((360.f - degrees) * .5f + degrees * filmX / filmWidth)) - .5 * M_PI_F;
+	const float phi = Radians(360.f - ((360.f - degrees) * .5f + degrees * filmX / filmWidth)) - .5f * M_PI_F;
 
 	float3 rayOrig = MAKE_FLOAT3(0.f, 0.f, 0.f);
 	float3 rayDir = MAKE_FLOAT3(sin(theta)*cos(phi), cos(theta), sin(theta)*sin(phi));

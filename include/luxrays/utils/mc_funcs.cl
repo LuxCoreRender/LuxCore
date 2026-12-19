@@ -23,41 +23,41 @@
  // by Peter J. Acklam
  // http://home.online.no/~pjacklam/notes/invnorm/index.html
 OPENCL_FORCE_INLINE float normsinvf(float p) {
-	const float A1 = (-3.969683028665376e+01);
-	const float A2 = 2.209460984245205e+02;
-	const float A3 = (-2.759285104469687e+02);
-	const float A4 = 1.383577518672690e+02;
-	const float A5 = (-3.066479806614716e+01);
-	const float A6 = 2.506628277459239e+00;
+	const float A1 = (-3.969683028665376e+01f);
+	const float A2 = 2.209460984245205e+02f;
+	const float A3 = (-2.759285104469687e+02f);
+	const float A4 = 1.383577518672690e+02f;
+	const float A5 = (-3.066479806614716e+01f);
+	const float A6 = 2.506628277459239e+00f;
 
-	const float B1 = (-5.447609879822406e+01);
-	const float B2 = 1.615858368580409e+02;
-	const float B3 = (-1.556989798598866e+02);
-	const float B4 = 6.680131188771972e+01;
-	const float B5 = (-1.328068155288572e+01);
+	const float B1 = (-5.447609879822406e+01f);
+	const float B2 = 1.615858368580409e+02f;
+	const float B3 = (-1.556989798598866e+02f);
+	const float B4 = 6.680131188771972e+01f;
+	const float B5 = (-1.328068155288572e+01f);
 
-	const float C1 = (-7.784894002430293e-03);
-	const float C2 = (-3.223964580411365e-01);
-	const float C3 = (-2.400758277161838e+00);
-	const float C4 = (-2.549732539343734e+00);
-	const float C5 = 4.374664141464968e+00;
-	const float C6 = 2.938163982698783e+00;
+	const float C1 = (-7.784894002430293e-03f);
+	const float C2 = (-3.223964580411365e-01f);
+	const float C3 = (-2.400758277161838e+00f);
+	const float C4 = (-2.549732539343734e+00f);
+	const float C5 = 4.374664141464968e+00f;
+	const float C6 = 2.938163982698783e+00f;
 
-	const float D1 = 7.784695709041462e-03;
-	const float D2 = 3.224671290700398e-01;
-	const float D3 = 2.445134137142996e+00;
-	const float D4 = 3.754408661907416e+00;
+	const float D1 = 7.784695709041462e-03f;
+	const float D2 = 3.224671290700398e-01f;
+	const float D3 = 2.445134137142996e+00f;
+	const float D4 = 3.754408661907416e+00f;
 
-	const float P_LOW = 0.02425;
+	const float P_LOW = 0.02425f;
 	/* P_high = 1 - p_low*/
-	const float P_HIGH = 0.97575;
+	const float P_HIGH = 0.97575f;
 
 	if ((0 < p )  && (p < P_LOW)) {
 		const float q = sqrt(-2 * log(p));
 		return (((((C1 * q + C2) * q + C3) * q + C4) * q + C5) * q + C6) /
 			((((D1 * q + D2) * q + D3) * q + D4) * q + 1);
 	} else if ((P_LOW <= p) && (p <= P_HIGH)) {
-		const float q = p - 0.5;
+		const float q = p - 0.5f;
 		const float r = q * q;
 		return (((((A1 * r + A2) * r + A3) * r + A4) * r + A5) * r + A6) * q /
 			(((((B1 * r + B2) * r + B3) * r + B4) * r + B5) * r + 1);
