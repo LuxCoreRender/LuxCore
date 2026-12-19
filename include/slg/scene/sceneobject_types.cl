@@ -32,5 +32,6 @@ typedef struct {
 	unsigned int  bakeMapUVIndex;
 
 	int cameraInvisible;
+	int holdout;
 } SceneObject;
 // vim: autoindent noexpandtab tabstop=4 shiftwidth=4

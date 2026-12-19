@@ -203,6 +203,10 @@ bool BSDF::IsCameraInvisible() const {
 	return (sceneObject) ? sceneObject->IsCameraInvisible() : false;
 }
 
+bool BSDF::IsHoldout() const {
+	return material->IsHoldout() || (sceneObject && sceneObject->IsHoldout());
+}
+
 u_int BSDF::GetObjectID() const {
 	return (sceneObject) ? sceneObject->GetID() : std::numeric_limits<u_int>::max();
 }

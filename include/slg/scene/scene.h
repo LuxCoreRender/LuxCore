@@ -502,6 +502,7 @@ private:
 		ExtMeshUPtr pendingMesh;  // instance/motion mesh to define, if any
 		u_int objID = 0;
 		bool cameraInvisible = false;
+		bool holdout = false;
 		// For plain-shape objects (no pendingMesh): the SceneObject is fully
 		// built in the parallel phase A, so the serial phase B only does the
 		// cache insert
