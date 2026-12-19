@@ -21,7 +21,9 @@
 
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 
-#include <clew.h>
+// Khronos OpenCL headers (CL_TARGET_OPENCL_VERSION is set to 300 by the build
+// system); the ICD loader is linked directly (see find_package(OpenCL))
+#include <CL/cl.h>
 
 #endif
 
