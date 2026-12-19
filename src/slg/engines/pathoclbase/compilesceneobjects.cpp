@@ -62,6 +62,7 @@ void CompiledScene::CompileSceneObjects() {
 		}
 
 		oclScnObj.cameraInvisible = scnObj.IsCameraInvisible();
+		oclScnObj.holdout = scnObj.IsHoldout();
 	}
 }
 

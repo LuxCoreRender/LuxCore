@@ -48,8 +48,9 @@ public:
 		luxrays::ExtMeshRef m,
 		MaterialRef mt,
 		const u_int id,
-		const bool invisib)
-	: NamedObject("obj"), mesh(m), mat(mt), objID(id), bakeMap(nullptr), cameraInvisible(invisib)
+		const bool invisib,
+		const bool hldout)
+	: NamedObject("obj"), mesh(m), mat(mt), objID(id), bakeMap(nullptr), cameraInvisible(invisib), holdout(hldout)
 	{ }
 	virtual ~SceneObject() { }
 
@@ -59,6 +60,7 @@ public:
 	MaterialRef GetMaterial() { return mat; }
 	u_int GetID() const { return objID; }
 	bool IsCameraInvisible() const { return cameraInvisible; }
+	bool IsHoldout() const { return holdout; }
 
 	void SetMaterial(MaterialRef newMat) {
 		mat = newMat;
@@ -100,6 +102,8 @@ private:
 	u_int bakeMapUVIndex;
 
 	bool cameraInvisible;
+	// Same effect as a holdout material, but only for this object
+	bool holdout;
 };
 
 
