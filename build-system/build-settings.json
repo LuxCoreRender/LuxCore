@@ -6,7 +6,7 @@
     "prerelease": ""
   },
   "Dependencies": {
-    "user": "LuxCoreRender",
+    "user": "howetuft",
     "release": "2.2.3-dev1"
   },
   "Build": {
