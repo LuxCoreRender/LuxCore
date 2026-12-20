@@ -2043,8 +2043,12 @@ static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
 
 	if (!a.upairs.empty())
 		mesh->SetCreases(std::move(a.upairs), std::move(a.weights));
-	if (a.luxtrans.has_value())
+	if (a.luxtrans.has_value()) {
 		mesh->SetLocal2World(a.luxtrans.value());
+		// The points are already transformed: ApplyTransform() is not called
+		if (a.luxtrans->SwapsHandedness())
+			mesh->ReverseWinding();
+	}
 
 	// Optional constant per-triangle AOV (e.g. material slot)
 	if (a.tri_aov_index >= 0) {
@@ -2245,6 +2249,9 @@ static luxrays::ShapeUPtr buildExtMesh(
 		newMesh->SetLocal2World(srcTrans);
 	else if (a.luxtrans.has_value())
 		newMesh->ApplyTransform(a.luxtrans.value());
+	// The points are already transformed: ApplyTransform() is not called
+	if ((srcTriMesh || pointsAlreadyTransformed) && srcTrans.SwapsHandedness())
+		newMesh->ReverseWinding();
 
 	// Optional constant per-triangle AOV (e.g. material slot): built and
 	// set here, with the GIL released and before the scene insertion, so

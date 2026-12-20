@@ -155,6 +155,11 @@ public:
 	// overrides it to also transform the vertex normals.
 	virtual void OnShapeTransformed(const Transform &trans);
 
+	// Reverse the vertex order of all the triangles. It is required when a
+	// transformation swapping the handedness (i.e. a mirroring) is applied to
+	// the vertices, in order to not turn the mesh inside out.
+	virtual void ReverseWinding();
+
 	u_int GetUniqueVerticesMapping(std::vector<u_int> &uniqueVertices,
 			bool (*CompareVertices)(const TriangleMesh &mesh,
 				const u_int vertIndex1, const u_int vertIndex2)) const;
@@ -171,7 +176,6 @@ protected:
 	// The transformation that was applied to the vertices
 	// (needed e.g. for LocalMapping3D evaluation)
 	Transform appliedTrans;
-	bool appliedTransSwapsHandedness;
 
 	mutable BBox cachedBBox;
 	mutable bool cachedBBoxValid;
