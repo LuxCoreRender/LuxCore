@@ -157,6 +157,15 @@ if(LINUX)
   add_link_options("LINKER:--disable-new-dtags" "LINKER:-Bsymbolic" "LINKER:-Bsymbolic-functions" "LINKER:--exclude-libs,ALL")
 endif()
 
+# The Vulkan kernel delivery path (precompiled SPIR-V "vulkan" flavour) is
+# hidden behind this feature flag for now. The option is also declared in
+# build-system/cmake/KernelFiles.cmake for the standalone spirv bake project.
+option(LUXRAYS_ENABLE_VULKAN "Enable the Vulkan kernel delivery path (precompiled SPIR-V 'vulkan' flavour)" OFF)
+if (LUXRAYS_ENABLE_VULKAN)
+  ADD_DEFINITIONS("-DLUXRAYS_VULKAN_ENABLED")
+  message(STATUS "Vulkan kernel delivery path: enabled")
+endif()
+
 if (LUXRAYS_DISABLE_OPENCL)
   ADD_DEFINITIONS("-DLUXRAYS_DISABLE_OPENCL")
   # CUDA requires OpenCL support
@@ -225,8 +234,19 @@ if (WIN32 OR LINUX)
   find_package(nvrtc REQUIRED)
 endif()
 if (NOT LUXRAYS_DISABLE_OPENCL)
-  # Khronos OpenCL-Headers + ICD loader (from LuxCoreDeps), linked directly
-  find_package(OpenCL REQUIRED)
+  # Khronos OpenCL-Headers + ICD loader (from LuxCoreDeps), linked directly.
+  # Use the conan package names in config mode (OpenCLHeaders/OpenCLICDLoader):
+  # plain find_package(OpenCL) in module mode would hit CMake's builtin
+  # FindOpenCL.cmake, which on macOS finds the system OpenCL.framework
+  # (OpenCL/cl.h, not CL/cl.h) instead of the conan packages.
+  # The static ICD loader library needs dl/pthread on glibc < 2.34 and
+  # cfgmgr32 on Windows (CM_Get_* in icd_windows_hkr.obj)
+  find_package(OpenCLHeaders REQUIRED)
+  find_package(OpenCLICDLoader REQUIRED)
+  set(LUXRAYS_OPENCL_LIBS OpenCL::Headers OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  if (WIN32)
+    list(APPEND LUXRAYS_OPENCL_LIBS cfgmgr32)
+  endif()
 endif()
 
 # Bison/Flex
