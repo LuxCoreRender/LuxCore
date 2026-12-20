@@ -173,8 +173,9 @@ if (LUXRAYS_DISABLE_OPENCL)
 
   message(STATUS "OpenCL and CUDA support: disabled")
 else()
-  # Declare the OpenCL 3.0 API (so e.g. clCreateProgramWithIL is declared)
-  ADD_DEFINITIONS("-DCL_TARGET_OPENCL_VERSION=300")
+  # Declare the OpenCL 1.2 API; SPIR-V IL ingestion goes through the
+  # cl_khr_il_program extension entry point, resolved at runtime
+  ADD_DEFINITIONS("-DCL_TARGET_OPENCL_VERSION=120")
   if (LUXRAYS_DISABLE_CUDA)
     ADD_DEFINITIONS("-DLUXRAYS_DISABLE_CUDA")
     message(STATUS "OpenCL support: enabled")

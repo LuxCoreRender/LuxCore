@@ -134,7 +134,8 @@ public:
 	}
 
 	// Check if a device supports the ingestion of SPIR-V modules (i.e. the
-	// cl_khr_il_program extension and the clCreateProgramWithIL entry point).
+	// cl_khr_il_program extension; the clCreateProgramWithILKHR entry point is
+	// resolved at runtime)
 	// The platform of the device is returned through 'platform' if not null.
 	static bool SupportsSPIRVIngestion(cl_device_id device, cl_platform_id *platform = nullptr);
 
