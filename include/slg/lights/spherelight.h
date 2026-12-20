@@ -51,12 +51,13 @@ public:
 
 	virtual luxrays::PropertiesUPtr ToProperties(const ImageMapCache &imgMapCache, const bool useRealFileName) const;
 
+	double DirectPdfW(const luxrays::Point &receiver) const;
+	double EmissionPdfWOverCosine() const;
+
 	float radius;
 
 protected:
-	bool SphereIntersect(const luxrays::Ray &ray, float &hitT) const;
-
-	float radiusSquared, invArea;
+	float invArea;
 };
 
 }
