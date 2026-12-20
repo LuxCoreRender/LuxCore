@@ -30,19 +30,16 @@ OPENCL_FORCE_INLINE float3 ExtMesh_GetGeometryNormal(
 	switch (meshDesc->type) {
 		case TYPE_EXT_TRIANGLE: {
 			// geometryN is already in world coordinates for TYPE_EXT_TRIANGLE
-			// and
-			// pre-computed geometry normals already factor appliedTransSwapsHandedness
 			break;
 		}
 		case TYPE_EXT_TRIANGLE_INSTANCE: {
 			// Transform to global coordinates
-			geometryN = (meshDesc->instance.transSwapsHandedness ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, geometryN));
+			geometryN = normalize(Transform_ApplyNormal(localToWorld, geometryN));
 			break;
 		}
 		case TYPE_EXT_TRIANGLE_MOTION: {
-			const bool swapsHandedness = Transform_SwapsHandedness(localToWorld); 
 			// Transform to global coordinates
-			geometryN = (swapsHandedness ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, geometryN));
+			geometryN = normalize(Transform_ApplyNormal(localToWorld, geometryN));
 			break;
 		}
 	}
@@ -72,18 +69,16 @@ OPENCL_FORCE_INLINE float3 ExtMesh_GetInterpolateNormal(
 		switch (meshDesc->type) {
 			case TYPE_EXT_TRIANGLE: {
 				// interpolatedN is already in world coordinates for TYPE_EXT_TRIANGLE
-				interpolatedN = (meshDesc->triangle.appliedTransSwapsHandedness ? -1.f : 1.f) * interpolatedN;
 				break;
 			}
 			case TYPE_EXT_TRIANGLE_INSTANCE: {
 				// Transform to global coordinates
-				interpolatedN = (meshDesc->instance.transSwapsHandedness ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
+				interpolatedN = normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
 				break;
 			}
 			case TYPE_EXT_TRIANGLE_MOTION: {
-				const bool swapsHandedness = Transform_SwapsHandedness(localToWorld); 
 				// Transform to global coordinates
-				interpolatedN = (swapsHandedness ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
+				interpolatedN = normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
 				break;
 			}
 		}
