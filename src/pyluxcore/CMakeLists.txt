@@ -43,6 +43,10 @@ target_link_libraries(pyluxcore PRIVATE
     embree::embree
 )
 
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(pyluxcore PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
+
 if(APPLE)
   target_link_libraries(pyluxcore PRIVATE OpenMP::OpenMP)
 else()
