@@ -98,6 +98,7 @@ set(LUXRAYS_SRCS
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/epsilon.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/exttrianglemesh.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/exttrianglemeshbevel.cpp
+  ${PROJECT_SOURCE_DIR}/src/luxrays/kernels/kernelpath.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/exttrianglemeshfile.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/hardwaredevice.cpp
   ${PROJECT_SOURCE_DIR}/src/luxrays/core/hardwareintersectiondevice.cpp
@@ -159,9 +160,10 @@ set(LUXRAYS_LIB_SRCS
 
 add_library(luxrays STATIC ${LUXRAYS_LIB_SRCS})
 add_definitions(-DCPP_API_EXPORTS ${VISIBILITY_FLAGS}) # for controlling visibility
-# OpenCL::OpenCL is PUBLIC: the public header luxrays/utils/ocl.h includes CL/cl.h
+# The ICD loader is linked directly; dl/pthread are needed by its static
+# libOpenCL.a on glibc < 2.34 (where dlopen & co. are not in libc yet)
 if(NOT LUXRAYS_DISABLE_OPENCL)
-  target_link_libraries(luxrays PUBLIC OpenCL::OpenCL)
+  target_link_libraries(luxrays PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 target_link_libraries(luxrays PRIVATE
   embree::embree
@@ -169,6 +171,21 @@ target_link_libraries(luxrays PRIVATE
   boost::boost
   OpenMP::OpenMP_CXX
 )
+
+# Helper process used at run time to probe, in a child process, whether the
+# OpenCL driver of a device can actually build an embedded SPIR-V module from
+# IL (some drivers abort the process on large modules; see
+# ProbeSPIRVIngestionOnDevice() in utils/ocl.cpp)
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  add_executable(spirv-ingest-probe
+    ${PROJECT_SOURCE_DIR}/src/luxrays/utils/spirvprobe.cpp
+  )
+  target_link_libraries(spirv-ingest-probe PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  target_compile_definitions(luxrays PRIVATE
+    LUXRAYS_SPIRV_PROBE_EXECUTABLE="$<TARGET_FILE:spirv-ingest-probe>"
+  )
+  add_dependencies(luxrays spirv-ingest-probe)
+endif()
 
 ################################################################################
 #

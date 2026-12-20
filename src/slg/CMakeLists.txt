@@ -408,6 +408,11 @@ target_link_libraries(slg-core PRIVATE
   OpenMP::OpenMP_CXX
 )
 
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  # pathoclbase* and imagemap.h include luxrays/utils/ocl.h (CL/cl.h)
+  target_link_libraries(slg-core PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
+
 if(APPLE)
   target_link_libraries(slg-core PRIVATE OpenMP::OpenMP)
 else()
@@ -683,6 +688,10 @@ target_link_libraries(slg-film PRIVATE
     openimageio::openimageio
     OpenMP::OpenMP_CXX
 )
+
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(slg-film PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
 
 ###########################################################################
 #
