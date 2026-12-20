@@ -22,9 +22,21 @@
 #include <string.h>
 #include <fstream>
 #include <mutex>
-#include <unordered_map>
-#include <cstdlib>
+#include <csignal>
+#include <unordered_set>
 #include <vector>
+
+#if defined(_WIN32)
+#include <setjmp.h>
+#define SPIRV_JMP_BUF jmp_buf
+#define SPIRV_SETJMP setjmp
+#define SPIRV_LONGJMP longjmp
+#else
+#include <csetjmp>
+#define SPIRV_JMP_BUF sigjmp_buf
+#define SPIRV_SETJMP(buf) sigsetjmp(buf, 1)
+#define SPIRV_LONGJMP siglongjmp
+#endif
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -244,71 +256,60 @@ bool oclKernelPersistentCache::HasSPIRVILProgramExtension(cl_device_id device) {
 }
 
 // The device supports the ingestion of SPIR-V modules if it advertises the
-// cl_khr_il_program extension (clCreateProgramWithIL is declared by CL/cl.h
-// and linked directly from the ICD loader)
+// cl_khr_il_program extension; the clCreateProgramWithILKHR entry point is
+// resolved at runtime via clGetExtensionFunctionAddressForPlatform (the ICD
+// loader does not export it as a plain symbol)
 bool oclKernelPersistentCache::SupportsSPIRVIngestion(cl_device_id device) {
 	return HasSPIRVILProgramExtension(device);
 }
 
-#ifndef LUXRAYS_SPIRV_PROBE_EXECUTABLE
-#define LUXRAYS_SPIRV_PROBE_EXECUTABLE ""
-#endif
+// Devices on which the driver hard-errored (fatal signal) during SPIR-V IL
+// ingestion this session: the ingestion is not retried on them
+static std::mutex spirvIngestionErrorMutex;
+static std::unordered_set<std::string> spirvIngestionErrorDevices;
 
-// Probe, once per device+module and in a child process, whether the driver
-// can actually build the embedded SPIR-V module from IL. Advertising
-// cl_khr_il_program does not guarantee that the driver can build the module:
-// some drivers (e.g. Intel IGC on large modules) abort the whole process
-// instead of returning a build error, so the probe runs in the
-// spirv-ingest-probe helper process and its verdict is cached.
-bool oclKernelPersistentCache::ProbeSPIRVIngestionOnDevice(cl_device_id device,
-		const std::string &hash) {
-	static std::mutex probeMutex;
-	static std::unordered_map<std::string, bool> probeVerdicts;
+void oclKernelPersistentCache::MarkSPIRVIngestionError(cl_device_id device) {
+	char devName[512] = { 0 };
+	if (clGetDeviceInfo(device, CL_DEVICE_NAME, sizeof(devName), devName, nullptr) != CL_SUCCESS)
+		return;
+	std::lock_guard<std::mutex> lock(spirvIngestionErrorMutex);
+	spirvIngestionErrorDevices.insert(devName);
+}
 
+bool oclKernelPersistentCache::HasSPIRVIngestionError(cl_device_id device) {
 	char devName[512] = { 0 };
 	if (clGetDeviceInfo(device, CL_DEVICE_NAME, sizeof(devName), devName, nullptr) != CL_SUCCESS)
 		return false;
-	const std::string key = std::string(devName) + "\n" + hash;
-	{
-		std::lock_guard<std::mutex> lock(probeMutex);
-		const auto it = probeVerdicts.find(key);
-		if (it != probeVerdicts.end())
-			return it->second;
-	}
+	std::lock_guard<std::mutex> lock(spirvIngestionErrorMutex);
+	return spirvIngestionErrorDevices.count(devName) > 0;
+}
 
-	std::size_t spvSize;
-	const unsigned char *spvData = GetEmbeddedSPIRVModule(hash, &spvSize);
-	if (!spvData)
-		return false;
+// Scoped guard for the SPIR-V IL ingestion: advertising cl_khr_il_program does
+// not guarantee that the driver can build the module from IL - some drivers
+// (e.g. Intel IGC on large modules) terminate the process with a fatal signal
+// instead of returning a build error. The handler below is installed only
+// around the clCreateProgramWithILKHR/clBuildProgram calls and jumps back here,
+// so the ingestion is skipped (and disabled for the device for this session)
+// and the kernels are compiled from source. Signals raised outside the guarded
+// section keep their default behavior.
+static SPIRV_JMP_BUF spirvIngestionJmpBuf;
+static volatile sig_atomic_t spirvIngestionJmpActive = 0;
+static std::mutex spirvIngestionMutex;
 
-	// Write the module to a temporary file for the child process
-	const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
-	const std::filesystem::path spvPath = tmpDir / ("luxrays-spirv-probe-" + hash + ".spv");
-	const std::filesystem::path logPath = tmpDir / ("luxrays-spirv-probe-" + hash + ".log");
-	{
-		std::ofstream file(spvPath, std::ios::out | std::ios::binary | std::ios::trunc);
-		if (!file)
-			return false;
-		file.write(reinterpret_cast<const char *>(spvData), spvSize);
-	}
-
-	const std::string cmd = "\"" + std::string(LUXRAYS_SPIRV_PROBE_EXECUTABLE) + "\" \"" +
-		spvPath.string() + "\" \"" + devName + "\" > \"" + logPath.string() + "\" 2>&1";
-	const int rc = std::system(cmd.c_str());
-	std::filesystem::remove(spvPath);
-
-	const bool ok = (rc == 0);
-	{
-		std::lock_guard<std::mutex> lock(probeMutex);
-		probeVerdicts[key] = ok;
-	}
-	return ok;
+static void SpirvIngestionSignalHandler(int sig) {
+	if (spirvIngestionJmpActive)
+		SPIRV_LONGJMP(spirvIngestionJmpBuf, sig);
+	// Not ours: restore the default handler and re-raise
+	signal(sig, SIG_DFL);
+	raise(sig);
 }
 
 static cl_program CompileFromEmbeddedSPIRV(cl_context context, cl_device_id device,
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource) {
-	// Check if the device supports the ingestion of SPIR-V modules
-	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(device))
+	// Check if the device supports the ingestion of SPIR-V modules, and that
+	// the driver did not already hard-error on it this session
+	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(device) ||
+			oclKernelPersistentCache::HasSPIRVIngestionError(device))
 		return nullptr;
 
 	// Check if there is an embedded pre-compiled SPIR-V module for this kernel
@@ -320,24 +321,61 @@ static cl_program CompileFromEmbeddedSPIRV(cl_context context, cl_device_id devi
 	if (!spvData)
 		return nullptr;
 
-	// Check, in a child process, that the driver can actually build this
-	// module from IL (some drivers abort the process on it)
-	if (!oclKernelPersistentCache::ProbeSPIRVIngestionOnDevice(device, hash))
+	// The build targets the OpenCL 1.2 API, so the core clCreateProgramWithIL
+	// (2.1+) is not declared: resolve the cl_khr_il_program extension entry
+	// point at runtime (the ICD loader does not export it as a symbol)
+	cl_platform_id platform;
+	if (clGetDeviceInfo(device, CL_DEVICE_PLATFORM, sizeof(platform), &platform, nullptr) != CL_SUCCESS)
+		return nullptr;
+	clCreateProgramWithILKHR_fn createProgramWithIL =
+		reinterpret_cast<clCreateProgramWithILKHR_fn>(
+			clGetExtensionFunctionAddressForPlatform(platform, "clCreateProgramWithILKHR"));
+	if (!createProgramWithIL)
 		return nullptr;
 
-	cl_int error;
-	cl_program program = clCreateProgramWithIL(context, spvData, spvSize, &error);
-	if (error != CL_SUCCESS)
-		return nullptr;
+	// Serialize the ingestion attempts (the guard uses a single jmp_buf)
+	std::lock_guard<std::mutex> ingestionLock(spirvIngestionMutex);
 
-	// The -D parameters are already baked in the SPIR-V module
-	error = clBuildProgram(program, 1, &device, nullptr, nullptr, nullptr);
-	if (error != CL_SUCCESS) {
-		clReleaseProgram(program);
+	void (*oldAbrtHandler)(int) = signal(SIGABRT, SpirvIngestionSignalHandler);
+	void (*oldSegvHandler)(int) = signal(SIGSEGV, SpirvIngestionSignalHandler);
+
+	const int sig = SPIRV_SETJMP(spirvIngestionJmpBuf);
+	if (sig == 0) {
+		spirvIngestionJmpActive = 1;
+
+		cl_int error;
+		cl_program program = createProgramWithIL(context, spvData, spvSize, &error);
+		if (error == CL_SUCCESS && program) {
+			// The -D parameters are already baked in the SPIR-V module
+			error = clBuildProgram(program, 1, &device, nullptr, nullptr, nullptr);
+		}
+
+		spirvIngestionJmpActive = 0;
+		signal(SIGABRT, oldAbrtHandler);
+		signal(SIGSEGV, oldSegvHandler);
+
+		if (error != CL_SUCCESS || !program) {
+			if (program)
+				clReleaseProgram(program);
+			return nullptr;
+		}
+		return program;
+	} else {
+		// The driver hard-errored during the IL ingestion: skip it and
+		// compile from source (and don't retry on this device this session)
+		spirvIngestionJmpActive = 0;
+		signal(SIGABRT, oldAbrtHandler);
+		signal(SIGSEGV, oldSegvHandler);
+
+		char devName[512] = { 0 };
+		clGetDeviceInfo(device, CL_DEVICE_NAME, sizeof(devName), devName, nullptr);
+		std::cerr << "WARNING: SPIR-V IL ingestion on device '" << devName <<
+				"' hit an OpenCL driver error (signal " << sig <<
+				"); disabling IL ingestion for this device for this session; " <<
+				"the kernels will be compiled from source" << std::endl;
+		oclKernelPersistentCache::MarkSPIRVIngestionError(device);
 		return nullptr;
 	}
-
-	return program;
 }
 
 //------------------------------------------------------------------------------

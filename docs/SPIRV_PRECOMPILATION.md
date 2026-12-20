@@ -4,7 +4,8 @@ LuxCore can embed the OpenCL render kernels (PATHOCL, TILEPATHOCL and
 RTPATHOCL, in the generic/AMD/NVIDIA variants) pre-compiled in SPIR-V format
 in the binaries. At run time, the OpenCL drivers supporting the
 `cl_khr_il_program` extension ingest the modules directly
-(`clCreateProgramWithIL`), skipping the source compilation: the kernels are
+(`clCreateProgramWithILKHR`, resolved at runtime), skipping the source
+compilation: the kernels are
 ready in a fraction of the time and the whole OpenCL compiler can even be
 absent from the driver.
 
