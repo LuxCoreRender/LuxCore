@@ -157,15 +157,6 @@ if(LINUX)
   add_link_options("LINKER:--disable-new-dtags" "LINKER:-Bsymbolic" "LINKER:-Bsymbolic-functions" "LINKER:--exclude-libs,ALL")
 endif()
 
-# The Vulkan kernel delivery path (precompiled SPIR-V "vulkan" flavour) is
-# hidden behind this feature flag for now. The option is also declared in
-# build-system/cmake/KernelFiles.cmake for the standalone spirv bake project.
-option(LUXRAYS_ENABLE_VULKAN "Enable the Vulkan kernel delivery path (precompiled SPIR-V 'vulkan' flavour)" OFF)
-if (LUXRAYS_ENABLE_VULKAN)
-  ADD_DEFINITIONS("-DLUXRAYS_VULKAN_ENABLED")
-  message(STATUS "Vulkan kernel delivery path: enabled")
-endif()
-
 if (LUXRAYS_DISABLE_OPENCL)
   ADD_DEFINITIONS("-DLUXRAYS_DISABLE_OPENCL")
   # CUDA requires OpenCL support
@@ -386,9 +377,9 @@ include_directories(${GENERATED_INCLUDE_DIR})
 # they have to be searched repeatedly (i.e. grouped). Not all the linkers
 # support it (e.g. MSVC doesn't need it because it is not single-pass).
 if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
-  set(KERNEL_ARCHIVES_LINK "$<LINK_GROUP:RESCAN,slg-core,slg-film,slg-kernels,luxrays,spirv-embedded>")
+  set(KERNEL_ARCHIVES_LINK "$<LINK_GROUP:RESCAN,slg-core,slg-film,slg-kernels,luxrays>")
 else()
-  set(KERNEL_ARCHIVES_LINK slg-core slg-film slg-kernels luxrays spirv-embedded)
+  set(KERNEL_ARCHIVES_LINK slg-core slg-film slg-kernels luxrays)
 endif()
 
 add_subdirectory(src/luxrays)

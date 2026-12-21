@@ -129,8 +129,7 @@ typedef struct {
 	Transform light2World;
 	Spectrum gain, temperatureScale;
 
-	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
-	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
 	// are still exclusive, as tagged by the light type.
 	struct {
 		SunLightParam sun;
@@ -169,8 +168,7 @@ typedef struct {
 	BSDFEvent visibility;
 	int isDirectLightSamplingEnabled;
 	
-	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
-	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
 	// are still exclusive, as tagged by the light type.
 	struct {
 		NotIntersectableLightSource notIntersectable;

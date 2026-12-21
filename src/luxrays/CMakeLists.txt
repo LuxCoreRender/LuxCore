@@ -163,7 +163,7 @@ add_definitions(-DCPP_API_EXPORTS ${VISIBILITY_FLAGS}) # for controlling visibil
 # The ICD loader is linked directly; dl/pthread are needed by its static
 # libOpenCL.a on glibc < 2.34 (where dlopen & co. are not in libc yet)
 if(NOT LUXRAYS_DISABLE_OPENCL)
-  target_link_libraries(luxrays PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  target_link_libraries(luxrays PRIVATE ${LUXRAYS_OPENCL_LIBS})
 endif()
 target_link_libraries(luxrays PRIVATE
   embree::embree
@@ -172,20 +172,6 @@ target_link_libraries(luxrays PRIVATE
   OpenMP::OpenMP_CXX
 )
 
-# Helper process used at run time to probe, in a child process, whether the
-# OpenCL driver of a device can actually build an embedded SPIR-V module from
-# IL (some drivers abort the process on large modules; see
-# ProbeSPIRVIngestionOnDevice() in utils/ocl.cpp)
-if(NOT LUXRAYS_DISABLE_OPENCL)
-  add_executable(spirv-ingest-probe
-    ${PROJECT_SOURCE_DIR}/src/luxrays/utils/spirvprobe.cpp
-  )
-  target_link_libraries(spirv-ingest-probe PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
-  target_compile_definitions(luxrays PRIVATE
-    LUXRAYS_SPIRV_PROBE_EXECUTABLE="$<TARGET_FILE:spirv-ingest-probe>"
-  )
-  add_dependencies(luxrays spirv-ingest-probe)
-endif()
 
 ################################################################################
 #

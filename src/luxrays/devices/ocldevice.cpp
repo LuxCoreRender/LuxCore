@@ -26,7 +26,6 @@
 #include "luxrays/devices/ocldevice.h"
 #include "luxrays/kernels/kernels.h"
 #include "luxrays/utils/strutils.h"
-#include "luxrays/utils/embeddedspirv.h"
 #include <chrono>
 
 using namespace std;
@@ -230,8 +229,7 @@ std::vector<std::string> OpenCLDevice::GetCompleteProgramParameters(
 ) const {
 	std::vector<std::string> oclProgramParameters = programParameters;
 	// Note: no LUXRAYS_OS_* related parameter here: it is not used by the
-	// kernel sources and the kernel cache hash (and the pre-compiled SPIR-V
-	// modules) must be platform independent
+	// kernel sources and the kernel cache hash must be platform independent
 	oclProgramParameters.push_back("-D LUXRAYS_OPENCL_DEVICE");
 
 	oclProgramParameters.insert(oclProgramParameters.end(),
@@ -239,28 +237,6 @@ std::vector<std::string> OpenCLDevice::GetCompleteProgramParameters(
 
 	return oclProgramParameters;
 }
-
-bool OpenCLDevice::HasEmbeddedSPIRV(const std::vector<std::string> &programParameters,
-		const std::string &programSource) const {
-	// The device must support the ingestion of the SPIR-V modules, else the
-	// embedded modules can not be used (and the kernels would silently fall
-	// back to the source compilation)
-	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(deviceDesc.GetOCLDevice()))
-		return false;
-
-	// The source compiled at run time includes the OpenCL device functions
-	// preamble (see CompilePrograms())
-	const std::string fullSource =
-		luxrays::ocl::KernelSource_ocldevice_funcs + programSource;
-
-	const std::string hash = oclKernelPersistentCache::HashString(
-			oclKernelPersistentCache::ToOptsString(GetCompleteProgramParameters(programParameters))) +
-		"-" + oclKernelPersistentCache::HashString(fullSource);
-
-	std::size_t spvSize;
-	return GetEmbeddedSPIRVModule(hash, &spvSize) != nullptr;
-}
-
 HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 	const vector<string> &programParameters, const string &programSource,
 	const string &programName
@@ -280,11 +256,10 @@ HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 		programSource;
 
 	bool cached;
-	bool fromSPIRV = false;
 	string error;
 	cl_program oclProgram = kernelCache->Compile(oclContext, deviceDesc.GetOCLDevice(),
 			oclProgramParameters, oclProgramSource,
-			&cached, &error, &fromSPIRV);
+			&cached, &error);
 	if (!oclProgram) {
 		LR_LOG(deviceContext, "[" << programName << "] OpenCL program compilation error" << endl << error);
 
@@ -294,7 +269,7 @@ HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 	auto endTime = std::chrono::high_resolution_clock::now();
 	auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
 	LR_LOG(deviceContext, "[" << programName << "] Compilation completed in " << duration.count() << " ms" <<
-			(fromSPIRV ? " (translated from embedded SPIR-V)" : " (compiled from source)"));
+			(cached ? " (cached)" : " (compiled from source)"));
 
 	if (cached) {
 		LR_LOG(deviceContext, "[" << programName << "] Program cached");
@@ -345,10 +320,9 @@ std::vector<HardwareDeviceProgramUPtr> OpenCLDevice::CompilePrograms(
 	LR_LOG(deviceContext, "[" << requests.size() << " programs] Compiling kernels sequentially");
 
 	std::vector<bool> cached;
-	std::vector<bool> fromSPIRV;
 	std::vector<std::string> errors;
 	std::vector<cl_program> oclPrograms = kernelCache->CompileMultiple(
-			oclContext, deviceDesc.GetOCLDevice(), kernels, &cached, &errors, &fromSPIRV);
+			oclContext, deviceDesc.GetOCLDevice(), kernels, &cached, &errors);
 
 	// Check for errors
 	for (std::size_t i = 0; i < requests.size(); ++i) {
@@ -382,8 +356,7 @@ std::vector<HardwareDeviceProgramUPtr> OpenCLDevice::CompilePrograms(
 	for (std::size_t i = 0; i < requests.size(); ++i) {
 		LR_LOG(deviceContext, "[" << requests[i].name << "] Compilation completed in " <<
 			duration.count() << " ms" <<
-			(cached[i] ? " (cached)" :
-				(fromSPIRV[i] ? " (translated from embedded SPIR-V)" : " (compiled from source)")));
+			(cached[i] ? " (cached)" : " (compiled from source)"));
 	}
 
 	return programs;

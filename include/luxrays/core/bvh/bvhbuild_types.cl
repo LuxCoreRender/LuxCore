@@ -19,9 +19,7 @@
  ***************************************************************************/
 
 typedef struct {
-	// Note: a struct (not an union) is used here because clspv (used to
-	// pre-compile the kernels in SPIR-V) rejects unions of structs in
-	// buffer-resident types. The members are still exclusive: only one of
+	// Note: a struct (not an union) is used here because some OpenCL compilers reject unions of structs in buffer-resident types. The members are still exclusive: only one of
 	// them is meaningful, as tagged by nodeData below.
 	struct {
 		struct {
@@ -46,9 +44,7 @@ typedef struct {
 } BVHArrayNode;
 
 typedef struct {
-	// Note: a struct (not an union) is used here because clspv (used to
-	// pre-compile the kernels in SPIR-V) rejects unions of structs in
-	// buffer-resident types. The members are still exclusive: only one of
+	// Note: a struct (not an union) is used here because some OpenCL compilers reject unions of structs in buffer-resident types. The members are still exclusive: only one of
 	// them is meaningful, as tagged by nodeData below.
 	struct {
 		// I can not use BBox/Point/Normal here because objects with a constructor are not

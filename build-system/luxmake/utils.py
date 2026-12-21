@@ -14,6 +14,8 @@ import pathlib
 import re
 from dataclasses import dataclass
 
+from .constants import PARAMS
+
 # Logger
 logger = logging.getLogger("LuxCore")
 
