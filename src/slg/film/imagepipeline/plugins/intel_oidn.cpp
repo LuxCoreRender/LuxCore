@@ -164,7 +164,8 @@ void IntelOIDN::SuppressFireflies(float *buf, const u_int width, const u_int hei
 void IntelOIDN::FilterImage(const string &imageName,
 		const float *srcBuffer, float * dstBuffer,
 		const float *albedoBuffer, const float *normalBuffer,
-		const u_int width, const u_int height, const bool cleanAux) const {
+		const u_int width, const u_int height, const bool cleanAux,
+		const char *auxInput) const {
 
     lux::oidn::DeviceRef device = lux::oidn::newDevice(lux::oidn::DeviceType::CPU);
 
@@ -179,24 +180,29 @@ void IntelOIDN::FilterImage(const string &imageName,
 	device.set("setAffinity", false);
     device.commit();
 
-    lux::oidn::FilterRef filter = device.newFilter(filterType.c_str());
+    lux::oidn::FilterRef filter = device.newFilter(auxInput ? "RT" : filterType.c_str());
 
     lux::oidn::BufferRef colorBuf = device.newBuffer((float*)srcBuffer, width * height * 3 * sizeof(float));
-    lux::oidn::BufferRef albedoBuf = device.newBuffer((float*)albedoBuffer, width * height * 3 * sizeof(float));
-    lux::oidn::BufferRef normalBuf = device.newBuffer((float*)normalBuffer, width * height * 3 * sizeof(float));
     lux::oidn::BufferRef dstBuf = device.newBuffer((float*)dstBuffer, width * height * 3 * sizeof(float));
 
 
-    filter.set("hdr", true);
-	filter.set("cleanAux", cleanAux);
+	// An auxiliary feature must be the only input, under its own name: a "color"
+	// input would clamp the negative components of the normals to 0
+	if (!auxInput) {
+		filter.set("hdr", true);
+		filter.set("cleanAux", cleanAux);
+	}
 	filter.set("maxMemoryMB", oidnMemLimit);
-    filter.setImage("color", colorBuf, lux::oidn::Format::Float3, width, height);
+    filter.setImage(auxInput ? auxInput : "color", colorBuf, lux::oidn::Format::Float3, width, height);
     if (albedoBuffer) {
+        lux::oidn::BufferRef albedoBuf = device.newBuffer((float*)albedoBuffer, width * height * 3 * sizeof(float));
         filter.setImage("albedo", albedoBuf, lux::oidn::Format::Float3, width, height);
 
         // Normals can only be used if albedo is supplied as well
-        if (normalBuffer)
+        if (normalBuffer) {
+            lux::oidn::BufferRef normalBuf = device.newBuffer((float*)normalBuffer, width * height * 3 * sizeof(float));
             filter.setImage("normal", normalBuf, lux::oidn::Format::Float3, width, height);
+        }
     }
     
     filter.setImage("output", dstBuf, lux::oidn::Format::Float3, width, height);
@@ -222,8 +228,6 @@ IntelOIDN::float_buffer IntelOIDN::PrepareBuffer (
 ) const {
 	IntelOIDN::float_buffer outBuffer(width * height * 3);
 	IntelOIDN::float_buffer tmpBuffer(outBuffer.size());
-	IntelOIDN::float_buffer dummy1(outBuffer.size());
-	IntelOIDN::float_buffer dummy2(outBuffer.size());
 
 	// Extract channel
 	tbb::parallel_for(
@@ -241,10 +245,11 @@ IntelOIDN::float_buffer IntelOIDN::PrepareBuffer (
 				imageName,
 				&tmpBuffer[0],
 				&outBuffer[0],
-				&dummy1[0],
-				&dummy2[0],
+				nullptr,
+				nullptr,
 				width, height,
-				false
+				false,
+				imageName.c_str()
 			);
 		} catch (std::exception &e) {
 			SLG_LOG("[IntelOIDNPlugin] WARNING: prefiltering " << imageName
@@ -290,7 +295,7 @@ void IntelOIDN::Apply(Film &film, const u_int index) {
 	// Prepare functions
 	auto prepareAlbedo = [&]() {
 		albedoBuffer = PrepareBuffer(
-			"Albedo",
+			"albedo",
 			*film.channel_ALBEDO,
 			width,
 			height,
@@ -300,7 +305,7 @@ void IntelOIDN::Apply(Film &film, const u_int index) {
 
 	auto prepareNormal = [&]() {
 		normalBuffer = PrepareBuffer(
-			"Normal",
+			"normal",
 			*film.channel_AVG_SHADING_NORMAL,
 			width,
 			height,
