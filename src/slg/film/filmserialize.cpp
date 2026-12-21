@@ -50,8 +50,8 @@ void Film::SaveSerialized(const string &fileName, FilmRef  film) {
 FilmUPtr Film::LoadSerialized(const string &fileName) {
 	SerializationInputFile sif(fileName);
 
-	FilmUPtr film;
-	sif.GetArchive() >> film;
+	FilmUPtr film(new Film());
+	sif.GetArchive() >> *film;
 
 	if (!sif.IsGood())
 		throw runtime_error("Error while loading serialized film: " + fileName);
