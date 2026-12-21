@@ -18,6 +18,8 @@
 
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 
+#include <iostream>
+#include <stdexcept>
 #include <boost/lexical_cast.hpp>
 #include <boost/algorithm/string/replace.hpp>
 
@@ -168,71 +170,81 @@ void PathOCLBaseOCLRenderThread::Interrupt() {
 void PathOCLBaseOCLRenderThread::Stop() {
 	StopRenderThread();
 
-	// Transfer the films
-	TransferThreadFilms(intersectionDevice);
-	FreeThreadFilmsOCLBuffers();
+	// A device error (e.g. CL_OUT_OF_RESOURCES on a small GPU) must not escape
+	// Stop(): the film transfer and the buffer frees below enqueue OpenCL
+	// operations that throw on a wedged device, and an exception escaping
+	// Stop() would end in std::terminate
+	try {
+		// Transfer the films
+		TransferThreadFilms(intersectionDevice);
+		FreeThreadFilmsOCLBuffers();
 
-	// Scene buffers
-	intersectionDevice.FreeBuffer(&materialsBuff);
-	intersectionDevice.FreeBuffer(&materialEvalOpsBuff);
-	intersectionDevice.FreeBuffer(&materialEvalStackBuff);
-	intersectionDevice.FreeBuffer(&texturesBuff);
-	intersectionDevice.FreeBuffer(&textureEvalOpsBuff);
-	intersectionDevice.FreeBuffer(&textureEvalStackBuff);
-	intersectionDevice.FreeBuffer(&meshDescsBuff);
-	intersectionDevice.FreeBuffer(&scnObjsBuff);
-	intersectionDevice.FreeBuffer(&normalsBuff);
-	intersectionDevice.FreeBuffer(&triNormalsBuff);
-	intersectionDevice.FreeBuffer(&uvsBuff);
-	intersectionDevice.FreeBuffer(&colsBuff);
-	intersectionDevice.FreeBuffer(&alphasBuff);
-	intersectionDevice.FreeBuffer(&triAOVBuff);
-	intersectionDevice.FreeBuffer(&trianglesBuff);
-	intersectionDevice.FreeBuffer(&interpolatedTransformsBuff);
-	intersectionDevice.FreeBuffer(&vertsBuff);
-	intersectionDevice.FreeBuffer(&lightsBuff);
-	intersectionDevice.FreeBuffer(&envLightIndicesBuff);
-	intersectionDevice.FreeBuffer(&lightsDistributionBuff);
-	intersectionDevice.FreeBuffer(&infiniteLightSourcesDistributionBuff);
-	intersectionDevice.FreeBuffer(&dlscAllEntriesBuff);
-	intersectionDevice.FreeBuffer(&dlscDistributionsBuff);
-	intersectionDevice.FreeBuffer(&dlscBVHNodesBuff);
-	intersectionDevice.FreeBuffer(&elvcAllEntriesBuff);
-	intersectionDevice.FreeBuffer(&elvcDistributionsBuff);
-	intersectionDevice.FreeBuffer(&elvcTileDistributionOffsetsBuff);
-	intersectionDevice.FreeBuffer(&elvcBVHNodesBuff);
-	intersectionDevice.FreeBuffer(&envLightDistributionsBuff);
-	intersectionDevice.FreeBuffer(&cameraBuff);
-	intersectionDevice.FreeBuffer(&cameraBokehDistributionBuff);
-	intersectionDevice.FreeBuffer(&lightIndexOffsetByMeshIndexBuff);
-	intersectionDevice.FreeBuffer(&lightIndexByTriIndexBuff);
-	intersectionDevice.FreeBuffer(&imageMapDescsBuff);
+		// Scene buffers
+		intersectionDevice.FreeBuffer(&materialsBuff);
+		intersectionDevice.FreeBuffer(&materialEvalOpsBuff);
+		intersectionDevice.FreeBuffer(&materialEvalStackBuff);
+		intersectionDevice.FreeBuffer(&texturesBuff);
+		intersectionDevice.FreeBuffer(&textureEvalOpsBuff);
+		intersectionDevice.FreeBuffer(&textureEvalStackBuff);
+		intersectionDevice.FreeBuffer(&meshDescsBuff);
+		intersectionDevice.FreeBuffer(&scnObjsBuff);
+		intersectionDevice.FreeBuffer(&normalsBuff);
+		intersectionDevice.FreeBuffer(&triNormalsBuff);
+		intersectionDevice.FreeBuffer(&uvsBuff);
+		intersectionDevice.FreeBuffer(&colsBuff);
+		intersectionDevice.FreeBuffer(&alphasBuff);
+		intersectionDevice.FreeBuffer(&triAOVBuff);
+		intersectionDevice.FreeBuffer(&trianglesBuff);
+		intersectionDevice.FreeBuffer(&interpolatedTransformsBuff);
+		intersectionDevice.FreeBuffer(&vertsBuff);
+		intersectionDevice.FreeBuffer(&lightsBuff);
+		intersectionDevice.FreeBuffer(&envLightIndicesBuff);
+		intersectionDevice.FreeBuffer(&lightsDistributionBuff);
+		intersectionDevice.FreeBuffer(&infiniteLightSourcesDistributionBuff);
+		intersectionDevice.FreeBuffer(&dlscAllEntriesBuff);
+		intersectionDevice.FreeBuffer(&dlscDistributionsBuff);
+		intersectionDevice.FreeBuffer(&dlscBVHNodesBuff);
+		intersectionDevice.FreeBuffer(&elvcAllEntriesBuff);
+		intersectionDevice.FreeBuffer(&elvcDistributionsBuff);
+		intersectionDevice.FreeBuffer(&elvcTileDistributionOffsetsBuff);
+		intersectionDevice.FreeBuffer(&elvcBVHNodesBuff);
+		intersectionDevice.FreeBuffer(&envLightDistributionsBuff);
+		intersectionDevice.FreeBuffer(&cameraBuff);
+		intersectionDevice.FreeBuffer(&cameraBokehDistributionBuff);
+		intersectionDevice.FreeBuffer(&lightIndexOffsetByMeshIndexBuff);
+		intersectionDevice.FreeBuffer(&lightIndexByTriIndexBuff);
+		intersectionDevice.FreeBuffer(&imageMapDescsBuff);
 
-	for (u_int i = 0; i < imageMapsBuff.size(); ++i)
-		intersectionDevice.FreeBuffer(&imageMapsBuff[i]);
-	imageMapsBuff.resize(0);
-	intersectionDevice.FreeBuffer(&pgicRadiancePhotonsBuff);
-	intersectionDevice.FreeBuffer(&pgicRadiancePhotonsValuesBuff);
-	intersectionDevice.FreeBuffer(&pgicRadiancePhotonsBVHNodesBuff);
-	intersectionDevice.FreeBuffer(&pgicCausticPhotonsBuff);
-	intersectionDevice.FreeBuffer(&pgicCausticPhotonsBVHNodesBuff);
+		for (u_int i = 0; i < imageMapsBuff.size(); ++i)
+			intersectionDevice.FreeBuffer(&imageMapsBuff[i]);
+		imageMapsBuff.resize(0);
+		intersectionDevice.FreeBuffer(&pgicRadiancePhotonsBuff);
+		intersectionDevice.FreeBuffer(&pgicRadiancePhotonsValuesBuff);
+		intersectionDevice.FreeBuffer(&pgicRadiancePhotonsBVHNodesBuff);
+		intersectionDevice.FreeBuffer(&pgicCausticPhotonsBuff);
+		intersectionDevice.FreeBuffer(&pgicCausticPhotonsBVHNodesBuff);
 
-	// OpenCL task related buffers
-	intersectionDevice.FreeBuffer(&raysBuff);
-	intersectionDevice.FreeBuffer(&hitsBuff);
-	intersectionDevice.FreeBuffer(&taskConfigBuff);
-	intersectionDevice.FreeBuffer(&tasksBuff);
-	intersectionDevice.FreeBuffer(&tasksDirectLightBuff);
-	intersectionDevice.FreeBuffer(&tasksStateBuff);
-	intersectionDevice.FreeBuffer(&activeTasksBuff);
-	intersectionDevice.FreeBuffer(&samplerSharedDataBuff);
-	intersectionDevice.FreeBuffer(&samplesBuff);
-	intersectionDevice.FreeBuffer(&sampleDataBuff);
-	intersectionDevice.FreeBuffer(&sampleResultsBuff);
-	intersectionDevice.FreeBuffer(&taskStatsBuff);
-	intersectionDevice.FreeBuffer(&eyePathInfosBuff);
-	intersectionDevice.FreeBuffer(&directLightVolInfosBuff);
-	intersectionDevice.FreeBuffer(&pixelFilterBuff);
+		// OpenCL task related buffers
+		intersectionDevice.FreeBuffer(&raysBuff);
+		intersectionDevice.FreeBuffer(&hitsBuff);
+		intersectionDevice.FreeBuffer(&taskConfigBuff);
+		intersectionDevice.FreeBuffer(&tasksBuff);
+		intersectionDevice.FreeBuffer(&tasksDirectLightBuff);
+		intersectionDevice.FreeBuffer(&tasksStateBuff);
+		intersectionDevice.FreeBuffer(&activeTasksBuff);
+		intersectionDevice.FreeBuffer(&samplerSharedDataBuff);
+		intersectionDevice.FreeBuffer(&samplesBuff);
+		intersectionDevice.FreeBuffer(&sampleDataBuff);
+		intersectionDevice.FreeBuffer(&sampleResultsBuff);
+		intersectionDevice.FreeBuffer(&taskStatsBuff);
+		intersectionDevice.FreeBuffer(&eyePathInfosBuff);
+		intersectionDevice.FreeBuffer(&directLightVolInfosBuff);
+		intersectionDevice.FreeBuffer(&pixelFilterBuff);
+	}
+	catch (const std::exception &e) {
+		std::cerr << "WARNING: OpenCL device error while stopping the render thread: " <<
+				e.what() << "; skipping the remaining device cleanup" << std::endl;
+	}
 
 	started = false;
 
