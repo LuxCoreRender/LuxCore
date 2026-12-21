@@ -28,9 +28,8 @@
 namespace luxrays {
 
 // The hash and the parameters to string conversion used for the OpenCL
-// kernel cache keys (see oclKernelPersistentCache). They are defined here
-// so they can also be used by dependency-free tools: the spirv-baker
-// (build-system/spirv) must compute the same keys without linking LuxCore.
+// kernel cache keys (see oclKernelPersistentCache). They are defined in
+// this header so the keys can be computed without linking LuxCore.
 
 inline u_int OCLKernelHashBin(const char *s, const std::size_t size) {
 	u_int hash = 0;

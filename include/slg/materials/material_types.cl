@@ -327,8 +327,7 @@ typedef struct {
 	unsigned int volumeLightID;
 	int priority;
 
-	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
-	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
 	// are still exclusive, as tagged by the material/volume type.
 	struct {
 		ClearVolumeParam clear;
@@ -369,8 +368,7 @@ typedef struct {
 	unsigned int evalEvaluateOpStartIndex, evalEvaluateOpLength;
 	unsigned int evalSampleOpStartIndex, evalSampleOpLength;
 
-	// Note: a struct, not an union: clspv (used to pre-compile the kernels in
-	// SPIR-V) rejects unions of structs in buffer-resident types. The members
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
 	// are still exclusive, as tagged by the material type.
 	struct {
 		MatteParam matte;

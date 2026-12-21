@@ -96,7 +96,7 @@ target_link_libraries(luxcore PRIVATE
 
 if(NOT LUXRAYS_DISABLE_OPENCL)
   # luxcoreimpl.h pulls slg/luxrays headers that include CL/cl.h
-  target_link_libraries(luxcore PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  target_link_libraries(luxcore PRIVATE ${LUXRAYS_OPENCL_LIBS})
 endif()
 target_link_libraries(luxcore_static PRIVATE
     # See the KERNEL_ARCHIVES_LINK definition in the main CMakeLists.txt
@@ -113,7 +113,7 @@ target_link_libraries(luxcore_static PRIVATE
 )
 
 if(NOT LUXRAYS_DISABLE_OPENCL)
-  target_link_libraries(luxcore_static PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  target_link_libraries(luxcore_static PRIVATE ${LUXRAYS_OPENCL_LIBS})
 endif()
 
 add_definitions(-DCPP_API_EXPORTS ${VISIBILITY_FLAGS}) # for controlling visibility

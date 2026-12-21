@@ -29,9 +29,8 @@ namespace ocl {
 // Return the base source (i.e. all the shared functions and types, without
 // the micro-kernels) used by PathOCL, TilePathOCL and RTPathOCL render
 // engines. It is the one and only place where the list of the OpenCL kernel
-// sources, in the right order, is defined: it is used both at run time (to
-// compile the kernels) and at build time (by the spirv-baker tool in order to
-// pre-compile the kernels in SPIR-V format).
+// sources, in the right order, is defined (used at run time to compile the
+// kernels).
 std::string GetPathOCLBaseKernelSources();
 
 // Split the micro-kernels source in a (kernel name, source chunk) pair for
@@ -41,8 +40,6 @@ std::vector<std::pair<std::string, std::string>> SplitMicroKernelSources(
 	const std::string &src);
 
 // Add the render engine kernel parameters not related to the device used.
-// Used both at run time and at build time (by the spirv-baker tool); the
-// spirv-baker adds the platform/vendor related parameter on its own.
 void GetKernelParamters(std::vector<std::string> &params,
 	const std::string &renderEngineType,
 	const float epsilonMin, const float epsilonMax);

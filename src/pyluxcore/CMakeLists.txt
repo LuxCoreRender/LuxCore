@@ -44,7 +44,7 @@ target_link_libraries(pyluxcore PRIVATE
 )
 
 if(NOT LUXRAYS_DISABLE_OPENCL)
-  target_link_libraries(pyluxcore PRIVATE OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  target_link_libraries(pyluxcore PRIVATE ${LUXRAYS_OPENCL_LIBS})
 endif()
 
 if(APPLE)
