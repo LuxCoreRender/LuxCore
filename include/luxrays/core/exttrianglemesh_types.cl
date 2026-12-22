@@ -53,7 +53,9 @@ typedef struct {
 	unsigned int trisOffset;
 
 	// Object space transformation
-	union {
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by MeshType type above.
+	struct {
 		TriangleMeshParam triangle;
 		TriangleInstanceMeshParam instance;
 		TriangleMotionMeshParam motion;

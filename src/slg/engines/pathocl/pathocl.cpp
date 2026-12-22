@@ -180,13 +180,17 @@ void PathOCLRenderEngine::MergeThreadFilms() {
 		GetFilm().GetDenoiser().Clear();
 
 		for (size_t i = 0; i < renderOCLThreads.size(); ++i) {
-			if (renderOCLThreads[i])
+			// threadFilms may be empty if the thread was stopped/freed (e.g.
+			// after a device error): indexing it would be undefined behavior
+			if (renderOCLThreads[i] &&
+					!((PathOCLOpenCLRenderThread *)(renderOCLThreads[i]))->threadFilms.empty())
 				GetFilm().AddFilm((((PathOCLOpenCLRenderThread *)(renderOCLThreads[i]))->threadFilms[0]->GetFilm()));
 		}
 
 		if (renderNativeThreads.size() > 0) {
 			// All threads use the film of the first one
-			if (renderNativeThreads[0])
+			if (renderNativeThreads[0] &&
+					static_cast<PathOCLNativeRenderThread *>(renderNativeThreads[0])->threadFilm)
 				GetFilm().AddFilm(
 					*static_cast<PathOCLNativeRenderThread *>(renderNativeThreads[0])->threadFilm
 				);

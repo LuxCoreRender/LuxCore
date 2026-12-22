@@ -80,6 +80,10 @@ static void PGICUpdateCallBack(CompiledScene *compiledScene) {
 }
 
 void PathOCLOpenCLRenderThread::RenderThreadImpl(std::stop_token stop_token) {
+	// A device-side failure (e.g. CL_OUT_OF_RESOURCES from insufficient device
+	// memory) must not abort the whole process: stop this render thread and let
+	// the other devices continue
+	try {
 	//SLG_LOG("[PathOCLRenderThread::" << threadIndex << "] Rendering thread started");
 
 	PathOCLRenderEngine *engine = (PathOCLRenderEngine *)renderEngine;
@@ -271,6 +275,11 @@ void PathOCLOpenCLRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 		engine->photonGICache->FinishUpdate(threadIndex);
 	
 	intersectionDevice.PopThreadCurrentDevice();
+	} catch (std::exception &e) {
+		SLG_LOG("[PathOCLRenderThread::" << threadIndex << "] Rendering thread stopped on device error: " << e.what());
+		try { intersectionDevice.PopThreadCurrentDevice(); } catch (...) {}
+		threadDone = true;
+	}
 }
 
 #endif

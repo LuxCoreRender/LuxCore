@@ -164,6 +164,9 @@ if (LUXRAYS_DISABLE_OPENCL)
 
   message(STATUS "OpenCL and CUDA support: disabled")
 else()
+  # Declare the OpenCL 1.2 API; SPIR-V IL ingestion goes through the
+  # cl_khr_il_program extension entry point, resolved at runtime
+  ADD_DEFINITIONS("-DCL_TARGET_OPENCL_VERSION=120")
   if (LUXRAYS_DISABLE_CUDA)
     ADD_DEFINITIONS("-DLUXRAYS_DISABLE_CUDA")
     message(STATUS "OpenCL support: enabled")
@@ -216,10 +219,26 @@ find_package(OpenSubdiv REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(robin_hood REQUIRED)
 find_package(OpenMP REQUIRED)
+find_package(Threads REQUIRED)
 find_package(OpenJPEG REQUIRED)
 find_package(openjph REQUIRED)
 if (WIN32 OR LINUX)
   find_package(nvrtc REQUIRED)
+endif()
+if (NOT LUXRAYS_DISABLE_OPENCL)
+  # Khronos OpenCL-Headers + ICD loader (from LuxCoreDeps), linked directly.
+  # Use the conan package names in config mode (OpenCLHeaders/OpenCLICDLoader):
+  # plain find_package(OpenCL) in module mode would hit CMake's builtin
+  # FindOpenCL.cmake, which on macOS finds the system OpenCL.framework
+  # (OpenCL/cl.h, not CL/cl.h) instead of the conan packages.
+  # The static ICD loader library needs dl/pthread on glibc < 2.34 and
+  # cfgmgr32 on Windows (CM_Get_* in icd_windows_hkr.obj)
+  find_package(OpenCLHeaders REQUIRED)
+  find_package(OpenCLICDLoader REQUIRED)
+  set(LUXRAYS_OPENCL_LIBS OpenCL::Headers OpenCL::OpenCL ${CMAKE_DL_LIBS} Threads::Threads)
+  if (WIN32)
+    list(APPEND LUXRAYS_OPENCL_LIBS cfgmgr32)
+  endif()
 endif()
 
 # Bison/Flex
@@ -251,7 +270,6 @@ include_directories("${LuxRays_INCLUDE_DIR}")
 
 # Embedded dependencies
 include_directories("${PROJECT_SOURCE_DIR}/deps/cuew/include")
-include_directories("${PROJECT_SOURCE_DIR}/deps/clew/include")
 include_directories("${PROJECT_SOURCE_DIR}/deps/optix-7.1.0/include")
 
 # OpenCL preprocessing
@@ -359,9 +377,9 @@ include_directories(${GENERATED_INCLUDE_DIR})
 # they have to be searched repeatedly (i.e. grouped). Not all the linkers
 # support it (e.g. MSVC doesn't need it because it is not single-pass).
 if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
-  set(KERNEL_ARCHIVES_LINK "$<LINK_GROUP:RESCAN,slg-core,slg-film,slg-kernels,luxrays,spirv-embedded>")
+  set(KERNEL_ARCHIVES_LINK "$<LINK_GROUP:RESCAN,slg-core,slg-film,slg-kernels,luxrays>")
 else()
-  set(KERNEL_ARCHIVES_LINK slg-core slg-film slg-kernels luxrays spirv-embedded)
+  set(KERNEL_ARCHIVES_LINK slg-core slg-film slg-kernels luxrays)
 endif()
 
 add_subdirectory(src/luxrays)

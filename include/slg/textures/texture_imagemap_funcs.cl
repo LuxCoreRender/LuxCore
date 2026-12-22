@@ -31,9 +31,9 @@ OPENCL_FORCE_INLINE float3 RGBToYCbCr(const float3 rgb) {
 		offset,
 	};
     const float RGBToYCbCrMat[3][3] = {
-        {0.299,         0.587,        0.114},
-        {-0.299/1.772, -0.587/1.772,  0.886/1.772},
-        { 0.701/1.402, -0.587/1.402, -0.114/1.402}
+        {0.299f,         0.587f,        0.114f},
+        {-0.299f/1.772f, -0.587f/1.772f,  0.886f/1.772f},
+        { 0.701f/1.402f, -0.587f/1.402f, -0.114f/1.402f}
 	};
 
 	// RGB to YCbCr color space transformation
@@ -49,7 +49,7 @@ OPENCL_FORCE_INLINE float3 YCbCrToRGB(const float3 YCbCr) {
     const float offset = 128.f/255.f;
 	const float YCbCrToRGBMat[3][3] = {
 		{1.f,  0.f,          1.402f},
-		{1.f, -0.114*1.772/0.587, -0.299*1.402/0.587},
+		{1.f, -0.114f*1.772f/0.587f, -0.299f*1.402f/0.587f},
 		{1.f,  1.772f,        0.f}
 	};
 	const float r = YCbCrToRGBMat[0][0] * YCbCr.x + YCbCrToRGBMat[0][1] * (YCbCr.y - offset) + YCbCrToRGBMat[0][2] * (YCbCr.z - offset);

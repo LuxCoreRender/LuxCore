@@ -40,6 +40,10 @@ set(LUX_PARSER_SRC
 source_group("Source Files\\Lux Parser" FILES ${LUX_PARSER_SRC})
 
 add_library(luxparser STATIC ${BISON_luxbison_OUTPUTS} ${FLEX_luxflex_OUTPUTS})
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(luxparser PRIVATE ${LUXRAYS_OPENCL_LIBS})
+endif()
+
 target_link_libraries(luxparser PRIVATE
   robin_hood::robin_hood
   boost::boost
