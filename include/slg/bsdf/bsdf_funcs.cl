@@ -305,8 +305,10 @@ OPENCL_FORCE_INLINE float BSDF_IsPhotonGIEnabled(__global const BSDF *bsdf
 
 OPENCL_FORCE_INLINE bool BSDF_IsHoldout(__global const BSDF *bsdf
 		MATERIALS_PARAM_DECL) {
+	// True if the material or the scene object is a holdout
 	return Material_IsHoldout(bsdf->materialIndex
-			MATERIALS_PARAM);
+			MATERIALS_PARAM) ||
+			((bsdf->sceneObjectIndex != NULL_INDEX) && sceneObjs[bsdf->sceneObjectIndex].holdout);
 }
 
 //------------------------------------------------------------------------------
