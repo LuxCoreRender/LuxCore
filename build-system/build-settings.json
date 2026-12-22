@@ -6,8 +6,8 @@
     "prerelease": ""
   },
   "Dependencies": {
-    "user": "howetuft",
-    "release": "2.2.3-dev1"
+    "user": "LuxCoreRender",
+    "release": "2.3.0"
   },
   "Build": {
     "gcc": "14",
