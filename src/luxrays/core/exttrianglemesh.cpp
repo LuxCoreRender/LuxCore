@@ -526,6 +526,13 @@ void ExtTriangleMesh::OnShapeTransformed(const Transform &trans) {
 	TriangleMesh::OnShapeTransformed(trans);
 }
 
+void ExtTriangleMesh::ReverseWinding() {
+	TriangleMesh::ReverseWinding();
+
+	// Refresh the triangle normals
+	Preprocess();
+}
+
 void ExtTriangleMesh::CopyAOV(ExtTriangleMeshRef destMesh) const {
 	for (u_int i = 0; i < EXTMESH_MAX_DATA_COUNT; ++i) {
 		if (HasVertexAOV(i)) {
@@ -780,11 +787,12 @@ ShapeUPtr ExtTriangleMesh::Merge(
 		}
 
 		// Translate mesh indices
+		const bool reverse = transformation && transformation->SwapsHandedness();
 		const auto tris(mesh.GetTriangles());
 		for (u_int j = 0; j < mesh.GetTotalTriangleCount(); j++) {
 			meshTris[iIndex].v[0] = tris[j].v[0] + vIndex;
-			meshTris[iIndex].v[1] = tris[j].v[1] + vIndex;
-			meshTris[iIndex].v[2] = tris[j].v[2] + vIndex;
+			meshTris[iIndex].v[1] = tris[j].v[reverse ? 2 : 1] + vIndex;
+			meshTris[iIndex].v[2] = tris[j].v[reverse ? 1 : 2] + vIndex;
 
 			++iIndex;
 		}
@@ -956,7 +964,6 @@ bool ExtTriangleMesh::GetTriBaryCoords(const luxrays::Transform &local2World, co
 
 void ExtTriangleMesh::SetLocal2World(const luxrays::Transform &t) {
 	appliedTrans = t;
-	appliedTransSwapsHandedness = appliedTrans.SwapsHandedness();
 }
 
 Normal ExtTriangleMesh::InterpolateTriNormal(const luxrays::Transform &local2World, const u_int triIndex,
@@ -965,7 +972,7 @@ Normal ExtTriangleMesh::InterpolateTriNormal(const luxrays::Transform &local2Wor
 		return GetGeometryNormal(local2World, triIndex);
 	const Triangle &tri = tris[triIndex];
 	const float b0 = 1.f - b1 - b2;
-	return (appliedTransSwapsHandedness ? -1.f : 1.f) * Normalize(b0 * normals[tri.v[0]] + b1 * normals[tri.v[1]] + b2 * normals[tri.v[2]]);
+	return Normalize(b0 * normals[tri.v[0]] + b1 * normals[tri.v[1]] + b2 * normals[tri.v[2]]);
 }
 
 UV ExtTriangleMesh::InterpolateTriUV(const u_int triIndex, const float b1, const float b2,
