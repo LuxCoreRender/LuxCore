@@ -61,6 +61,7 @@ target_link_libraries(luxcoreui PRIVATE
   imgui::imgui
   imguifiledialog::imguifiledialog
   glfw
+  OpenCL::Headers
 )
 set_target_properties(luxcoreui PROPERTIES
   INSTALL_RPATH "\$ORIGIN/../lib"
