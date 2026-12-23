@@ -25,12 +25,40 @@ CONAN_ALL_PACKAGES = '"*"'
 
 CONAN_ENV = {}
 
+CPU_VARIANT_ENV = "LUX_CPU_VARIANT"
+CPU_VARIANTS = ("v3", "portable")
+DEFAULT_CPU_VARIANT = "v3"
+
+# Asset suffix by platform and CPU variant. The default "v3" entries keep the
+# historical asset names; "portable" assets target x86-64-v2.
 URL_SUFFIXES = {
-    "Linux-X64": "ubuntu-latest",
-    "Windows-X64": "windows-2022",
-    "Windows-ARM64": "windows-11-arm",
-    "macOS-ARM64": "macos-15-arm64",
+    "Linux-X64": {
+        "v3": "ubuntu-latest",
+        "portable": "ubuntu-latest-portable",
+    },
+    "Windows-X64": {
+        "v3": "windows-2022",
+    },
+    "Windows-ARM64": {
+        "v3": "windows-11-arm",
+    },
+    "macOS-ARM64": {
+        "v3": "macos-15-arm64",
+    },
 }
+
+
+def get_cpu_variant():
+    """Read and validate LUX_CPU_VARIANT, defaulting to v3."""
+    variant = os.getenv(CPU_VARIANT_ENV, "") or DEFAULT_CPU_VARIANT
+    if variant not in CPU_VARIANTS:
+        fail(
+            "Invalid %s='%s': allowed values are 'v3' (default) or 'portable'",
+            CPU_VARIANT_ENV,
+            variant,
+        )
+    return variant
+
 
 def logger_step(step):
     """Log a new step."""
@@ -73,15 +101,30 @@ def build_url(
     repo="LuxCoreDeps",
     asset_prefix="luxcore-deps",
     suffixes=None,
+    cpu_variant=None,
 ):
     """Build the url to download from."""
     suffixes = suffixes or URL_SUFFIXES
+    cpu_variant = cpu_variant or get_cpu_variant()
     platform = find_platform()
     if platform not in suffixes:
         raise RuntimeError(
             f"No {repo} release asset for platform '{platform}'"
         )
-    suffix = suffixes[platform]
+    platform_suffixes = suffixes[platform]
+    if isinstance(platform_suffixes, str):
+        # Backward compatibility for custom suffix mappings.
+        suffix = platform_suffixes
+    else:
+        if cpu_variant not in platform_suffixes:
+            allowed = ", ".join(
+                f"'{v}'" for v in sorted(platform_suffixes)
+            )
+            raise RuntimeError(
+                f"CPU variant '{cpu_variant}' is not supported on platform "
+                f"'{platform}': allowed values are {allowed}"
+            )
+        suffix = platform_suffixes[cpu_variant]
     if not user:
         user = "LuxCoreRender"
 
@@ -339,6 +382,33 @@ def set_global_conf(cache_dir, existing_config):
             write(line)
 
 
+def check_output_variant(output_dir, cpu_variant):
+    """Reject mixing CPU variants in the same output directory."""
+    marker = Path(output_dir) / ".lux-cpu-variant"
+    if marker.exists():
+        existing = marker.read_text(encoding="utf-8").strip()
+        existing = existing or DEFAULT_CPU_VARIANT
+    elif (
+        (Path(output_dir) / ".conan2").exists()
+        or (Path(output_dir) / "dependencies").exists()
+    ):
+        # Output directories created before the marker existed are v3 ones.
+        existing = DEFAULT_CPU_VARIANT
+    else:
+        existing = None
+    if existing and existing != cpu_variant:
+        fail(
+            "Output directory '%s' already contains dependencies for CPU "
+            "variant '%s'; refusing to mix it with '%s'. Run 'make clear' "
+            "(or remove the directory) and retry.",
+            output_dir,
+            existing,
+            cpu_variant,
+        )
+    marker.write_text(f"{cpu_variant}\n", encoding="utf-8")
+    logger.info("CPU variant marker: %s", marker)
+
+
 def main(
     call_args=None,
 ):
@@ -420,6 +490,12 @@ def main(
     if args.output:
         output_dir = args.output
 
+    # CPU instruction set variant (default v3, optional portable for x86-64-v2)
+    cpu_variant = get_cpu_variant()
+    logger.info("CPU variant: %s", cpu_variant)
+    os.environ[CPU_VARIANT_ENV] = cpu_variant
+    CONAN_ENV[CPU_VARIANT_ENV] = cpu_variant
+
     # Check requirements
     check_requirements()
 
@@ -427,6 +503,7 @@ def main(
     # different drives...
     preset_dir = output_dir.absolute() if os.name == "nt" else None
     output_dir.mkdir(parents=True, exist_ok=True)
+    check_output_variant(output_dir, cpu_variant)
 
     # We need to get the existing configuration, from the existing
     # global.conf.
@@ -473,11 +550,17 @@ def main(
         url = build_url(
             user,
             release,
+            cpu_variant=cpu_variant,
         )
 
         # Download and unzip
         logger_step("Retrieving dependencies")
         if not args.local:
+            logger.info(
+                "Dependency asset: %s (CPU variant: %s)",
+                Path(urlparse(url).path).name,
+                cpu_variant,
+            )
             logger.info(
                 "Downloading dependencies (url='%s')",
                 url,
