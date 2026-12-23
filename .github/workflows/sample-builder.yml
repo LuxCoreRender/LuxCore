@@ -7,8 +7,22 @@ name: LuxCore Samples Builder
 
 on:
   workflow_dispatch:
+    inputs:
+      cpu-variant:
+        description: 'CPU instruction set variant: v3 (default) or portable (Linux X64, x86-64-v2)'
+        required: false
+        default: 'v3'
+        type: choice
+        options:
+          - v3
+          - portable
   workflow_call:
     inputs:
+      cpu-variant:
+        description: 'CPU instruction set variant: v3 (default) or portable (Linux X64, x86-64-v2)'
+        required: false
+        default: 'v3'
+        type: string
       repository:
         description: 'Repository to check out'
         required: false
@@ -45,8 +59,15 @@ jobs:
       matrix:
         #os: [ubuntu-latest, windows-2022, macos-15, windows-11-arm]
         os: [ubuntu-latest, windows-2022, macos-15]
+        cpu-variant: ${{ fromJSON(inputs.cpu-variant == 'portable' && '["v3", "portable"]' || '["v3"]') }}
+        exclude:
+          - os: windows-2022
+            cpu-variant: portable
+          - os: macos-15
+            cpu-variant: portable
     env:
       BUILD_TYPE: Release
+      LUX_CPU_VARIANT: ${{ matrix.cpu-variant }}
       #CXX_VERSION: 20
       #GCC_VERSION: 14
       #GLIBC_VERSION: 2_28
@@ -164,7 +185,7 @@ jobs:
         with:
           create-symlink: false
           variant: ${{ env.cache-variant }}
-          key: samples-${{ matrix.os }}
+          key: samples-${{ matrix.os }}-${{ matrix.cpu-variant }}
           max-size: 5G
           verbose: 1
 
@@ -253,6 +274,9 @@ jobs:
           CONTAINER: manylinux
           # COMMAND contains code that'll be executed in container
           COMMAND: |
+            # CPU instruction set variant (v3 or portable, Linux X64 only)
+            export LUX_CPU_VARIANT=${{ matrix.cpu-variant }}
+
             # Set Python
             manylinux-interpreters ensure cp313-cp313
             PATH=/opt/python/cp313-cp313/bin:$PATH
@@ -366,14 +390,14 @@ jobs:
         shell: bash
         run: |
           mv Release LuxCore
-          7z a -snl ../../LuxCoreSamples-${{ runner.os }}-${{ runner.arch }}.zip LuxCore/
+          7z a -snl ../../LuxCoreSamples-${{ runner.os }}-${{ runner.arch }}${{ matrix.cpu-variant == 'portable' && '-portable' || '' }}.zip LuxCore/
 
       # Upload artifacts
       - uses: actions/upload-artifact@v4
         id: upload
         with:
-          name: LuxCore-Samples-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ github.workspace }}/LuxCoreSamples-${{ runner.os }}-${{ runner.arch }}.zip
+          name: LuxCore-Samples-${{ runner.os }}-${{ runner.arch }}${{ matrix.cpu-variant == 'portable' && '-portable' || '' }}
+          path: ${{ github.workspace }}/LuxCoreSamples-${{ runner.os }}-${{ runner.arch }}${{ matrix.cpu-variant == 'portable' && '-portable' || '' }}.zip
           #path: ${{ github.workspace }}/out/install/Release
 
   attest-samples:
