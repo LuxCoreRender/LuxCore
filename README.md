@@ -61,6 +61,38 @@ configure CMake and start the build.
 Nota: second `make` statement can also name a specific target. Examples:
 `make luxcore` `make pyluxcore` `make luxcoreconsole` `make luxcoreui`
 
+#### Portable build (`x86-64-v2`, Linux x86_64)
+
+By default dependencies and samples are built with `-march=x86-64-v3`
+(AVX2/FMA/BMI; Haswell, 2013 and newer). For older CPUs that do not support
+these instructions (for example Intel Ivy Bridge / Xeon E3-1280 V2), use the
+`portable` variant:
+
+```
+export LUX_CPU_VARIANT=portable
+make deps
+make luxcore luxcoreui luxcoreconsole
+```
+
+On Linux, the variable must be exported (plain assignment is not enough).
+`LUX_CPU_VARIANT` accepts `v3` (default; unset or empty also means `v3`) or
+`portable`; any other value is an error.
+
+The `portable` variant downloads `luxcore-deps-ubuntu-latest-portable.zip`
+from the LuxCoreDeps release, builds dependencies and LuxCore with
+`-march=x86-64-v2` (SSE4.2/POPCNT, without AVX/AVX2/BMI/FMA) and OpenVDB with
+`simd=SSE42`, and produces `LuxCore-Samples-Linux-X64-portable.zip`. The
+regular assets (`luxcore-deps-ubuntu-latest.zip`,
+`LuxCore-Samples-Linux-X64.zip`) remain `x86-64-v3` and unchanged.
+
+Portable is supported on Linux x86_64 only; requesting it on other platforms
+is an error. Because portable builds do not use AVX2/FMA/BMI instructions,
+they are slower on modern CPUs; this is an intentional trade-off for
+compatibility. Do not mix variants in the same `out/` directory: `make deps`
+refuses to reuse an `out/` prepared for another variant, run `make clear`
+before switching. Python wheels are not affected by `LUX_CPU_VARIANT` and
+keep their current baseline.
+
 #### Build type
 
 Build type can be controlled by environment variable `LUX_BUILD_TYPE`.
