@@ -23,6 +23,14 @@ on:
         required: True
         type: boolean
         default: False
+      cpu-variant:
+        description: "CPU instruction set variant (portable adds Linux x86_64 x86-64-v2 samples)"
+        required: True
+        type: choice
+        options:
+          - v3
+          - portable
+        default: v3
 
 jobs:
   check-version:
@@ -58,6 +66,7 @@ jobs:
     with:
       repository: LuxCoreRender/LuxCore
       version: ${{ inputs.release-version }}
+      cpu-variant: ${{ inputs.cpu-variant }}
 
   create-release:
     name: 'Create release'
