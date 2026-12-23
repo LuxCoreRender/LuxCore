@@ -16,7 +16,8 @@
  * limitations under the License.                                          *
  ***************************************************************************/
 
-#include <math.h>
+#include <cmath>
+#include <limits>
 
 #include "luxrays/core/epsilon.h"
 #include "slg/bsdf/bsdf.h"
@@ -39,33 +40,42 @@ SphereLight::~SphereLight() {
 void SphereLight::Preprocess() {
 	PointLight::Preprocess();
 
-	radiusSquared = radius * radius;
-	invArea = 1.f / (4.f * M_PI * radiusSquared);
+	invArea = 1. / (4. * M_PI * static_cast<double>(radius) * radius);
 }
 
-bool SphereLight::SphereIntersect(const Ray &ray, float &hitT) const {
-	const Vector op = absolutePos - ray.o;
-	const float b = Dot(op, ray.d);
+namespace {
 
-	float det = b * b - Dot(op, op) + radiusSquared;
-	if (det < 0.f)
-		return false;
-	else
-		det = sqrtf(det);
+struct SphereCone {
+	double x, y, z, distance, cap;
 
-	float t = b - det;
-	if ((t > ray.mint) && ((t < ray.maxt)))
-		hitT = t;
-	else {
-		t = b + det;
-
-		if ((t > ray.mint) && ((t < ray.maxt)))
-			hitT = t;
-		else
-			return false;
+	double PdfW() const {
+		return cap > 0. ? 1. / (2. * M_PI * cap) : 0.;
 	}
+};
 
-	return true;
+SphereCone GetSphereCone(const Point &center, const Point &receiver, const double radius) {
+	const double x = static_cast<double>(center.x) - receiver.x;
+	const double y = static_cast<double>(center.y) - receiver.y;
+	const double z = static_cast<double>(center.z) - receiver.z;
+	const double distance = sqrt(x * x + y * y + z * z);
+	if (!(radius > 0. && distance > radius))
+		return {x, y, z, distance, 0.};
+
+	const double ratio = radius / distance;
+	const double sinThetaMaxSquared = ratio * ratio;
+	// Rationalized 1 - cos(thetaMax), including when cos(thetaMax) rounds to one.
+	const double cap = sinThetaMaxSquared / (1. + sqrt(1. - sinThetaMaxSquared));
+	return {x, y, z, distance, cap};
+}
+
+}
+
+double SphereLight::DirectPdfW(const Point &receiver) const {
+	return GetSphereCone(absolutePos, receiver, radius).PdfW();
+}
+
+double SphereLight::EmissionPdfWOverCosine() const {
+	return invArea * static_cast<double>(INV_PI);
 }
 
 Spectrum SphereLight::Emit(SceneConstRef scene,
@@ -104,68 +114,38 @@ Spectrum SphereLight::Illuminate(SceneConstRef scene, const BSDF &bsdf,
 		const float time, const float u0, const float u1, const float passThroughEvent,
         Ray &shadowRay, float &directPdfW,
 		float *emissionPdfW, float *cosThetaAtLight) const {
-	const Vector toLight(absolutePos - bsdf.hitPoint.p);
-	const float centerDistanceSquared = toLight.LengthSquared();
-	const float centerDistance = sqrtf(centerDistanceSquared);
-
-	// Check if the point is inside the sphere
-	if (centerDistanceSquared - radiusSquared < DEFAULT_EPSILON_STATIC) {
-		// The point is inside the sphere, return black
-		return Spectrum();
-	}
-
-	// The point isn't inside the sphere
-
-	const float cosThetaMax = sqrtf(Max(0.f, 1.f - radiusSquared / centerDistanceSquared));
-
-	// Build a local coordinate system
-	const Vector localZ = toLight / centerDistance;
-	Frame localFrame(localZ);
-
-	// Sample sphere uniformly inside subtended cone
-	const Vector localRayDir = UniformSampleCone(u0, u1, cosThetaMax);
-
-	if (CosTheta(localRayDir) < DEFAULT_COS_EPSILON_STATIC)
+	const Point &receiver = bsdf.hitPoint.p;
+	const SphereCone cone = GetSphereCone(absolutePos, receiver, radius);
+	const double pdf = cone.PdfW();
+	if (!(pdf > 0.) || pdf > numeric_limits<float>::max())
 		return Spectrum();
 
-	const Vector shadowRayDir = localFrame.ToWorld(localRayDir);
-	const Point shadowRayOrig = bsdf.GetRayOrigin(shadowRayDir);
-	const Ray ray(shadowRayOrig, shadowRayDir);
+	// Sample in 1 - cos(theta) so small angles retain their transverse component.
+	const double delta = cone.cap * u0;
+	const double cosTheta = 1. - delta;
+	const double sinTheta = sqrt(delta * (2. - delta));
+	const double phi = 2. * M_PI * u1;
+	const Frame frame(Vector(cone.x / cone.distance, cone.y / cone.distance, cone.z / cone.distance));
+	const Vector direction = frame.ToWorld(Vector(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta));
 
-	// Check the intersection with the sphere
-	float shadowRayDistance;
-	if (!SphereIntersect(ray, shadowRayDistance))
-		shadowRayDistance = Dot(toLight, shadowRayDir);
+	// Solve the near intersection in the sampled cone's coordinates. The
+	// factored discriminant avoids subtracting two nearly equal distances.
+	const double lightCos = sqrt((1. - u0) * (2. - cone.cap * (1. + u0)) / (2. - cone.cap));
+	const double ratio = radius / cone.distance;
+	const double distance = (cone.distance - radius) * ((1. + ratio) / (cosTheta + ratio * lightCos));
+	const Point origin = bsdf.GetRayOrigin(direction);
+	const float end = static_cast<float>(distance - Dot(origin - receiver, direction));
+	if (!(end > 0.f) || !isfinite(end))
+		return Spectrum();
 
-	if (cosThetaMax > 1.f - DEFAULT_EPSILON_STATIC) {
-		// If the subtended angle is too small, I replace the computations for
-		// cosThetaAtLight, directPdfW, emissionPdfW and return factor with that of a 
-		// point light source in order to avoiding banding due to (lack of) numerical precision.
-		if (cosThetaAtLight)
-			*cosThetaAtLight = 1.f;
+	shadowRay = Ray(origin, direction, 0.f, end, time);
+	directPdfW = static_cast<float>(pdf);
+	if (cosThetaAtLight)
+		*cosThetaAtLight = static_cast<float>(lightCos);
+	if (emissionPdfW)
+		*emissionPdfW = static_cast<float>(EmissionPdfWOverCosine() * lightCos);
 
-		directPdfW = shadowRayDistance * shadowRayDistance;
-
-		if (emissionPdfW)
-			*emissionPdfW = UniformSpherePdf();
-
-		shadowRay = Ray(shadowRayOrig, shadowRayDir, 0.f, shadowRayDistance, time);
-
-		return emittedFactor * (1.f / (4.f * M_PI));
-	}
-	else {
-		if (cosThetaAtLight)
-			*cosThetaAtLight = CosTheta(localRayDir);
-
-		directPdfW = UniformConePdf(cosThetaMax);
-
-		if (emissionPdfW)
-			*emissionPdfW = invArea * CosTheta(localRayDir) * INV_PI;
-
-		shadowRay = Ray(shadowRayOrig, shadowRayDir, 0.f, shadowRayDistance, time);
-
-		return emittedFactor * invArea * INV_PI;
-	}
+	return emittedFactor * invArea * INV_PI;
 }
 
 PropertiesUPtr SphereLight::ToProperties(const ImageMapCache &imgMapCache, const bool useRealFileName) const {

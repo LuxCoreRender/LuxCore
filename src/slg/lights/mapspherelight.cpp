@@ -81,6 +81,9 @@ Spectrum MapSphereLight::Illuminate(SceneConstRef scene, const BSDF &bsdf,
 			passThroughEvent, shadowRay, directPdfW,
 			emissionPdfW, cosThetaAtLight);
 
+	if (result.Black())
+		return result;
+
 	const Vector localFromLight = Normalize(Inverse(lightToWorld) * (-shadowRay.d));
 	const float funcPdf = func->Pdf(localFromLight);
 	if (funcPdf == 0.f)

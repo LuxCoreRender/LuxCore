@@ -756,94 +756,46 @@ OPENCL_FORCE_INLINE float3 PointLight_Illuminate(__global const LightSource *poi
 // SphereLight
 //------------------------------------------------------------------------------
 
-OPENCL_FORCE_INLINE bool SphereLight_SphereIntersect(const float3 absolutePos, const float radiusSquared,
-		const float3 rayOrig, const float3 rayDir, float *hitT) {
-	const float3 op = absolutePos - rayOrig;
-	const float b = dot(op, rayDir);
-
-	float det = b * b - dot(op, op) + radiusSquared;
-	if (det < 0.f)
-		return false;
-	else
-		det = sqrt(det);
-
-	const float mint = MachineEpsilon_E_Float3(rayOrig);
-	const float maxt = INFINITY;
-
-	float t = b - det;
-	if ((t > mint) && ((t < maxt)))
-		*hitT = t;
-	else {
-		t = b + det;
-
-		if ((t > mint) && ((t < maxt)))
-			*hitT = t;
-		else
-			return false;
-	}
-
-	return true;
-}
-
 OPENCL_FORCE_INLINE float3 SphereLight_Illuminate(__global const LightSource *sphereLight,
 		__global const BSDF *bsdf, const float time, const float u0, const float u1,
 		__global Ray *shadowRay, float *directPdfW) {
 	const float3 absolutePos = VLOAD3F(&sphereLight->notIntersectable.sphere.absolutePos.x);
-	const float3 toLight = absolutePos - VLOAD3F(&bsdf->hitPoint.p.x);
-	const float centerDistanceSquared = dot(toLight, toLight);
-	const float centerDistance = sqrt(centerDistanceSquared);
-
+	const float3 receiver = VLOAD3F(&bsdf->hitPoint.p.x);
+	const float3 toLight = absolutePos - receiver;
+	const float centerDistance = length(toLight);
 	const float radius = sphereLight->notIntersectable.sphere.radius;
-	const float radiusSquared = radius * radius;
-
-	// Check if the point is inside the sphere
-	if (centerDistanceSquared - radiusSquared < DEFAULT_EPSILON_STATIC) {
-		// The point is inside the sphere, return black
-		return BLACK;
-	}
-
-	// The point isn't inside the sphere
-
-	const float cosThetaMax = sqrt(max(0.f, 1.f - radiusSquared / centerDistanceSquared));
-
-	// Build a local coordinate system
-	const float3 localZ = toLight * (1.f / centerDistance);
-	Frame localFrame;
-	Frame_SetFromZ_Private(&localFrame, localZ);
-
-	// Sample sphere uniformly inside subtended cone
-	const float3 localShadowRayDir = UniformSampleConeLocal(u0, u1, cosThetaMax);
-	if (CosTheta(localShadowRayDir) < DEFAULT_COS_EPSILON_STATIC)
+	if (!(radius > 0.f && centerDistance > radius))
 		return BLACK;
 
-	const float3 shadowRayDir = Frame_ToWorld_Private(&localFrame, localShadowRayDir);
+	const float ratio = radius / centerDistance;
+	const float sinThetaMaxSquared = ratio * ratio;
+	// Rationalize 1 - cos(thetaMax) and carry it through the sampling and PDF.
+	const float cap = sinThetaMaxSquared / (1.f + sqrt(1.f - sinThetaMaxSquared));
+	const float pdf = 1.f / (2.f * M_PI_F * cap);
+	if (!(pdf > 0.f) || !isfinite(pdf))
+		return BLACK;
 
-	// Check the intersection with the sphere
-	const float3 shadowRayOrig = BSDF_GetRayOrigin(bsdf, shadowRayDir);
-	float shadowRayDistance;
-	if (!SphereLight_SphereIntersect(absolutePos, radiusSquared, shadowRayOrig, shadowRayDir, &shadowRayDistance))
-		shadowRayDistance = dot(toLight, shadowRayDir);
+	const float delta = cap * u0;
+	const float cosTheta = 1.f - delta;
+	const float sinTheta = sqrt(delta * (2.f - delta));
+	const float phi = 2.f * M_PI_F * u1;
+	Frame frame;
+	Frame_SetFromZ_Private(&frame, toLight / centerDistance);
+	const float3 direction = Frame_ToWorld_Private(&frame,
+		MAKE_FLOAT3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta));
 
-	if (cosThetaMax > 1.f - DEFAULT_EPSILON_STATIC) {
-		// If the subtended angle is too small, I replace the computation for
-		// directPdfW  and return factor with that of a point light source in
-		// order to avoiding banding due to (lack of) numerical precision.
-		*directPdfW = shadowRayDistance * shadowRayDistance;
+	// Factor the near root in cone coordinates so it stays accurate in float.
+	const float lightCos = sqrt((1.f - u0) * (2.f - cap * (1.f + u0)) / (2.f - cap));
+	const float distance = (centerDistance - radius) * ((1.f + ratio) / (cosTheta + ratio * lightCos));
+	const float3 origin = BSDF_GetRayOrigin(bsdf, direction);
+	const float end = distance - dot(origin - receiver, direction);
+	if (!(end > 0.f) || !isfinite(end))
+		return BLACK;
 
-		// Setup the shadow ray
-		Ray_Init4(shadowRay, shadowRayOrig, shadowRayDir, 0.f, shadowRayDistance, time);
-
-		return VLOAD3F(sphereLight->notIntersectable.sphere.emittedFactor.c) * (1.f / (4.f * M_PI_F));
-	} else {
-		*directPdfW = UniformConePdf(cosThetaMax);
-
-		// Setup the shadow ray
-		Ray_Init4(shadowRay, shadowRayOrig, shadowRayDir, 0.f, shadowRayDistance, time);
-
-		const float invArea = 1.f / (4.f * M_PI_F * radiusSquared);
-
-		return VLOAD3F(sphereLight->notIntersectable.sphere.emittedFactor.c) * invArea * M_1_PI_F;
-	}
+	*directPdfW = pdf;
+	Ray_Init4(shadowRay, origin, direction, 0.f, end, time);
+	const float invArea = 1.f / (4.f * M_PI_F * radius * radius);
+	return VLOAD3F(sphereLight->notIntersectable.sphere.emittedFactor.c) * invArea * M_1_PI_F;
 }
 
 //------------------------------------------------------------------------------
@@ -890,6 +842,8 @@ OPENCL_FORCE_INLINE float3 MapSphereLight_Illuminate(__global const LightSource 
 		IMAGEMAPS_PARAM_DECL) {
 	const float3 result = SphereLight_Illuminate(mapSphereLight, bsdf, time, u0, u1,
 			shadowRay, directPdfW);
+	if (Spectrum_IsBlack(result))
+		return result;
 
 	// Retrieve the image map information
 	__global const ImageMap *imageMap = &imageMapDescs[mapSphereLight->notIntersectable.mapSphere.imageMapIndex];

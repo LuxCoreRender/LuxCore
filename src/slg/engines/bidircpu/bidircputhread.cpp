@@ -19,6 +19,7 @@
 // NOTE: this is code is heavily based on Tomas Davidovic's SmallVCM
 // (http://www.davidovic.cz and http://www.smallvcm.com)
 
+#include "slg/lights/spherelight.h"
 #include <thread>
 #include <cassert>
 #include <boost/format.hpp>
@@ -507,7 +508,13 @@ void BiDirCPURenderThread::DirectLightSampling(const float time,
 
 						// emissionPdfA / directPdfA = emissionPdfW / directPdfW
 						const float weightLight = MIS(bsdfPdfW / directLightSamplingPdfW);
-						const float weightCamera = MIS(emissionPdfW * cosThetaToLight / (directPdfW * cosThetaAtLight)) *
+						const bool isSphere = light->GetType() == TYPE_SPHERE || light->GetType() == TYPE_MAPSPHERE;
+						// Cancel the emitter cosine analytically, including at the limb.
+						const float cameraRatio = isSphere ?
+							static_cast<float>(static_cast<const SphereLight &>(*light).EmissionPdfWOverCosine() *
+								cosThetaToLight / directPdfW) :
+							emissionPdfW * cosThetaToLight / (directPdfW * cosThetaAtLight);
+						const float weightCamera = MIS(cameraRatio) *
 								(misVmWeightFactor + eyeVertex.dVCM + eyeVertex.dVC * MIS(bsdfRevPdfW));
 						// Disable MIS if we have gone trough a shadow transparent object
 						const float misWeight = shadowBsdf.hitPoint.throughShadowTransparency ?
@@ -672,9 +679,20 @@ bool BiDirCPURenderThread::TraceLightPath(const float time,
 				// Update the new light vertex
 				lightVertex.throughput *= connectionThroughput;
 		
+				if (lightVertex.depth == 1 && (light->GetType() == TYPE_SPHERE || light->GetType() == TYPE_MAPSPHERE)) {
+					// The competing direct sample is uniform in the cone at this
+					// receiver. Convert its density to area on the emitter.
+					const auto &sphere = static_cast<const SphereLight &>(*light);
+					const double distance = nextEventRayHit.t;
+					const double pdfA = sphere.DirectPdfW(lightVertex.bsdf.hitPoint.p) *
+						cosThetaAtLight / (distance * distance);
+					const float ratio = static_cast<float>(pdfA * lightPickPdf / lightEmitPdfW);
+					lightVertex.dVCM = MIS(ratio);
+				}
+
 				// Infinite lights use MIS based on solid angle instead of area; distant
-				// and laser lights emit per area of a disk, so they skip the distance factor too
-				if((lightVertex.depth > 1) || !(light->IsEnvironmental() ||
+				// and laser lights emit per area of a disk, so they skip the distance factor too.
+				if ((lightVertex.depth > 1) || !(light->IsEnvironmental() ||
 						(light->GetType() == TYPE_SHARPDISTANT) || (light->GetType() == TYPE_DISTANT) ||
 						(light->GetType() == TYPE_LASER)))
 					lightVertex.dVCM *= MIS(nextEventRayHit.t * nextEventRayHit.t);
