@@ -182,7 +182,8 @@ void PathOCLNativeRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 #endif
 
 		// Check halt conditions
-		if (haltCycle.Check(engine->GetFilm(), eyeSampler.get(), engine->eyeSamplerSharedData))
+		if (haltCycle.Check(engine->GetFilm(), eyeSampler.get(), engine->eyeSamplerSharedData,
+				pathTracerThreadState.eyeSampleCount))
 			break;
                 if (stop_token.stop_requested())
                         break;
