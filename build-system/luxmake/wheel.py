@@ -170,7 +170,7 @@ def make_wheel(args):
         try:
             ext_version = re.search(r"\.[^.]*?(\d+)", extension).group(1)
         except AttributeError:
-            logger.warn(
+            logger.warning(
                 f"{Colors.WARNING2}"
                 "Could not get version tag from extension name "
                 f"('{extension}'). "
