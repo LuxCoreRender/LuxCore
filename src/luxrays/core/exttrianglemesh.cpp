@@ -524,6 +524,9 @@ void ExtTriangleMesh::OnShapeTransformed(const Transform &trans) {
 	}
 
 	TriangleMesh::OnShapeTransformed(trans);
+
+	// Refresh the triangle normals too (used by the mesh lights)
+	Preprocess();
 }
 
 void ExtTriangleMesh::ReverseWinding() {
