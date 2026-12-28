@@ -363,6 +363,9 @@ public:
 
 	void SetEnableParsePrint(bool status) { enableParsePrint = status; }
 
+	// scene.compatibility.legacynegativescale (see Mesh::SetLegacyNegativeScale())
+	bool IsLegacyNegativeScale() const { return legacyNegativeScale; }
+
 	void moveToTrash(luxrays::NamedObjectUPtr&&);
 	void emptyTrash();
 
@@ -419,6 +422,7 @@ protected:
 	EditActionList editActions;
 
 	bool enableParsePrint;
+	bool legacyNegativeScale = false;
 	friend class boost::serialization::access;
 
 private:

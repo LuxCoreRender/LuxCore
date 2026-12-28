@@ -34,12 +34,14 @@ OPENCL_FORCE_INLINE float3 ExtMesh_GetGeometryNormal(
 		}
 		case TYPE_EXT_TRIANGLE_INSTANCE: {
 			// Transform to global coordinates
-			geometryN = normalize(Transform_ApplyNormal(localToWorld, geometryN));
+			geometryN = (meshDesc->instance.legacyFlipNormals ? -1.f : 1.f) *
+					normalize(Transform_ApplyNormal(localToWorld, geometryN));
 			break;
 		}
 		case TYPE_EXT_TRIANGLE_MOTION: {
+			const bool flip = meshDesc->motion.legacyNegativeScale && Transform_SwapsHandedness(localToWorld);
 			// Transform to global coordinates
-			geometryN = normalize(Transform_ApplyNormal(localToWorld, geometryN));
+			geometryN = (flip ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, geometryN));
 			break;
 		}
 	}
@@ -69,16 +71,19 @@ OPENCL_FORCE_INLINE float3 ExtMesh_GetInterpolateNormal(
 		switch (meshDesc->type) {
 			case TYPE_EXT_TRIANGLE: {
 				// interpolatedN is already in world coordinates for TYPE_EXT_TRIANGLE
+				interpolatedN = (meshDesc->triangle.legacyFlipNormals ? -1.f : 1.f) * interpolatedN;
 				break;
 			}
 			case TYPE_EXT_TRIANGLE_INSTANCE: {
 				// Transform to global coordinates
-				interpolatedN = normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
+				interpolatedN = (meshDesc->instance.legacyFlipNormals ? -1.f : 1.f) *
+						normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
 				break;
 			}
 			case TYPE_EXT_TRIANGLE_MOTION: {
+				const bool flip = meshDesc->motion.legacyNegativeScale && Transform_SwapsHandedness(localToWorld);
 				// Transform to global coordinates
-				interpolatedN = normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
+				interpolatedN = (flip ? -1.f : 1.f) * normalize(Transform_ApplyNormal(localToWorld, interpolatedN));
 				break;
 			}
 		}

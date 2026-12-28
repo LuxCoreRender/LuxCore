@@ -150,6 +150,7 @@ static ExtTriangleMeshUPtr BuildCompactView(
 	}
 
 	view->SetLocal2World(mesh.GetLocal2World(0.f));
+	view->SetLegacyNegativeScale(mesh.IsLegacyNegativeScale());
 
 	return view;
 }
@@ -220,6 +221,7 @@ ExtTriangleMeshUPtr MakeGlobalView(
 			std::vector<float>(mesh.GetCreaseWeights()));
 
 	view->SetLocal2World(mesh.GetLocal2World(0.f));
+	view->SetLegacyNegativeScale(mesh.IsLegacyNegativeScale());
 
 	return view;
 }

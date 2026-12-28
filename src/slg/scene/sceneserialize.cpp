@@ -77,6 +77,12 @@ template<class Archive> void Scene::load(Archive &ar, const u_int version) {
 	// Load flags
 	ar & enableParsePrint;
 
+	// The meshes are already loaded: set the compatibility options before Parse()
+	legacyNegativeScale = sceneProps->Get(
+			Property("scene.compatibility.legacynegativescale")(false)).Get<bool>();
+	for (u_int i = 0; i < extMeshCache.GetSize(); ++i)
+		extMeshCache.GetExtMesh(i).SetLegacyNegativeScale(legacyNegativeScale);
+
 	// Parse all the scene properties
 	Parse(sceneProps);
 }
