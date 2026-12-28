@@ -992,6 +992,10 @@ void BiDirCPURenderThread::RenderFunc(std::stop_token stop_token) {
 					// has been used (for SDS paths)
 					!photonGICausticCacheUsed){
 					DirectHitLight(true, eyeVertex, eyeSampleResult);
+				} else if (eyeVertex.bsdf.IsEmissionWithoutLight()) {
+					// No light path can start from it so the MIS weight is 1
+					eyeSampleResult.radiance[eyeVertex.bsdf.GetLightID()] +=
+							eyeVertex.throughput * eyeVertex.bsdf.GetMaterialEmittedRadiance();
 				}
 
 				// Note: pass-through check is done inside Scene::Intersect()

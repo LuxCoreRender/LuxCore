@@ -317,6 +317,25 @@ void PathTracer::DirectHitFiniteLight(SceneConstRef scene,
 	}
 }
 
+void PathTracer::DirectHitMaterialEmission(const EyePathInfo &pathInfo,
+		const Spectrum &pathThroughput, const BSDF &bsdf,
+		SampleResult *sampleResult) const {
+	// Emission of a material without light sources: there is no direct light
+	// sampling for it so the weight is always 1
+	// Check if the emission is visible according the settings
+	if (pathInfo.depth.depth > 0) {
+		const BSDFEvent ev = pathInfo.lastBSDFEvent;
+		if (!(((ev & DIFFUSE) && bsdf.IsVisibleIndirectDiffuse()) ||
+				((ev & GLOSSY) && bsdf.IsVisibleIndirectGlossy()) ||
+				((ev & SPECULAR) && bsdf.IsVisibleIndirectSpecular())))
+			return;
+	}
+
+	const Spectrum emittedRadiance = bsdf.GetMaterialEmittedRadiance();
+	if (!emittedRadiance.Black())
+		sampleResult->AddEmission(bsdf.GetLightID(), pathThroughput, emittedRadiance);
+}
+
 void PathTracer::DirectHitInfiniteLight(SceneConstRef scene,
 		const EyePathInfo &pathInfo, const Spectrum &pathThroughput,
 		const Ray &ray, const BSDF *bsdf, SampleResult *sampleResult) const {
@@ -495,6 +514,9 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 		if (bsdf.IsLightSource() && checkDirectLightHit) {
 			DirectHitFiniteLight(scene, pathInfo, pathThroughput,
 					eyeRay, eyeRayHit.t, bsdf, &sampleResult);
+		} else if (bsdf.IsEmissionWithoutLight()) {
+			// Always added: light tracing and PhotonGI never start from it
+			DirectHitMaterialEmission(pathInfo, pathThroughput, bsdf, &sampleResult);
 		}
 
 		//----------------------------------------------------------------------

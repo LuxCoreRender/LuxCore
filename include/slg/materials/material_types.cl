@@ -353,6 +353,8 @@ typedef struct {
 	float glossiness, avgPassThroughTransparency;
 	int isShadowCatcher, isShadowCatcherOnlyInfiniteLights, isPhotonGIEnabled,
 			isHoldout;
+	// Emission without light sources (see Material::IsEmissionWithoutLight())
+	int isEmissionWithoutLight;
 
 	// The result of calling Material::GetEventTypes()
 	BSDFEvent eventTypes;

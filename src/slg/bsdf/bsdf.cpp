@@ -422,6 +422,16 @@ Spectrum BSDF::GetEmittedRadiance(float *directPdfA, float *emissionPdfW) const 
 		Spectrum();
 }
 
+Spectrum BSDF::GetMaterialEmittedRadiance() const {
+	// Same emission cone check of TriangleLight::GetRadiance()
+	if (Dot(hitPoint.shadeN, hitPoint.fixedDir) <
+			material->GetEmittedCosThetaMax() + DEFAULT_COS_EPSILON_STATIC)
+		return Spectrum();
+
+	// Note: there is no mesh area here, power normalization uses 1
+	return material->GetEmittedRadiance(hitPoint, 1.f);
+}
+
 AlbedoSpecularSetting slg::String2AlbedoSpecularSetting(const string &type) {
 	if (type == "NO_REFLECT_TRANSMIT")
 		return NO_REFLECT_TRANSMIT;

@@ -333,6 +333,10 @@ void LightSourceDefinitions::Preprocess(SceneConstRef scene, const bool useRTMod
 	for (u_int i = 0; i < scene.GetMaterials().GetSize(); ++i) {
 		auto& mat = scene.GetMaterials().GetMaterial(i);
 
+		// The emission without light sources is not in the list of lights
+		if (mat.IsEmissionWithoutLight())
+			lightGroupCount = Max(lightGroupCount, mat.GetLightID() + 1);
+
 		try {
 			auto& vol = dynamic_cast<VolumeConstRef>(mat);
 			if (vol.HasVolumeEmissionTexture()) {

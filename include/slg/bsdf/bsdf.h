@@ -109,6 +109,9 @@ public:
 	
 	bool IsEmpty() const { return (not material); }
 	bool IsLightSource() const { return material->IsLightSource(); }
+	bool IsEmissionWithoutLight() const { return material->IsEmissionWithoutLight(); }
+	// Emission of a material without light sources (see Material::IsEmissionWithoutLight())
+	luxrays::Spectrum GetMaterialEmittedRadiance() const;
 	bool IsDelta() const { return material->IsDelta(); }
 	bool IsVisibleIndirectDiffuse() const { return material->IsVisibleIndirectDiffuse(); }
 	bool IsVisibleIndirectGlossy() const { return material->IsVisibleIndirectGlossy(); }

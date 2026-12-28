@@ -808,12 +808,21 @@ MaterialUPtr Scene::CreateMaterial(
 
 	mat->SetPhotonGIEnabled(parseBool("photongi.enable", true));
 	mat->SetHoldout(parseBool("holdout.enable", false));
+	mat->SetEmissionLightSource(parseBool("emission.lightsource", true));
 
 	// Check if there is a image or IES map
 	auto emissionMap = CreateEmissionMap(propName + ".emission", props);
 	if (emissionMap) {
 		// There is one
 		mat->SetEmissionMap(*emissionMap);
+	}
+
+	if (mat->IsEmissionWithoutLight()) {
+		// There is no light source and no mesh area
+		if (emissionMap)
+			SDL_LOG("WARNING: material " << matName << " has emission.lightsource = 0, the emission map is ignored");
+		if (parseFloat("emission.power", 0.0) > 0.f)
+			SDL_LOG("WARNING: material " << matName << " has emission.lightsource = 0, emission.power is per square meter");
 	}
 
 	// Interior volumes
