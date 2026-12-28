@@ -47,7 +47,7 @@ Material::Material(TextureConstPtr frontTransp, TextureConstPtr backTransp,
 		glossiness(0.f),
 		isVisibleIndirectDiffuse(true), isVisibleIndirectGlossy(true), isVisibleIndirectSpecular(true),
 		isShadowCatcher(false), isShadowCatcherOnlyInfiniteLights(false), isPhotonGIEnabled(true),
-		isHoldout(false) {
+		isHoldout(false), isEmissionLightSource(true) {
 	SetEmittedTheta(90.f);
 	UpdateEmittedFactor();
 	UpdateAvgPassThroughTransparency();
@@ -272,6 +272,8 @@ PropertiesUPtr Material::ToProperties(const ImageMapCache &imgMapCache, const bo
 
 	props.Set(Property("scene.materials." + name + ".photongi.enable")(isPhotonGIEnabled));
 	props.Set(Property("scene.materials." + name + ".holdout.enable")(isHoldout));
+	if (!isEmissionLightSource)
+		props.Set(Property("scene.materials." + name + ".emission.lightsource")(false));
 
 	return propsPtr;
 }
