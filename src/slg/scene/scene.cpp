@@ -104,6 +104,10 @@ Scene::~Scene() {
 PropertiesUPtr Scene::ToProperties(const bool useRealFileName) const {
 	auto props = std::make_unique<Properties>();
 
+	// Write the compatibility options
+	if (legacyNegativeScale)
+		props->Set(Property("scene.compatibility.legacynegativescale")(true));
+
 	// Write the camera information
 	if (camera)
 		props->Set(camera->ToProperties(imgMapCache, useRealFileName));
@@ -210,6 +214,8 @@ bool Scene::IsImageMapDefined(const string &imgMapName) const {
 
 Scene::ReturnType<ExtMesh> Scene::DefineMesh(ExtMeshUPtr&& mesh) {
 	std::lock_guard<std::recursive_mutex> lock(meshDefMtx);
+
+	mesh->SetLegacyNegativeScale(legacyNegativeScale);
 
 	const string &meshName = mesh->GetName();
 
@@ -377,6 +383,7 @@ void Scene::DefineMeshBatch(std::vector<ExtTriangleMeshUPtr> &&meshes) {
 	// during the append loop (only index-based access), so the dirty flag
 	// doesn't trigger re-sorts.
 	for (auto &mesh : fresh) {
+		mesh->SetLegacyNegativeScale(legacyNegativeScale);
 		const std::string meshName = mesh->GetName();  // copy: mesh is moved below
 		const u_int index = extMeshCache.DefineExtMeshNew(meshName, std::move(mesh));
 		if (auto *triMesh = dynamic_cast<ExtTriangleMesh *>(&extMeshCache.GetExtMesh(index)))
@@ -614,6 +621,19 @@ bool Scene::IsShapeDefined(const string &shapeName) const {
 }
 
 void Scene::Parse(PropertiesRPtr props) {
+	//--------------------------------------------------------------------------
+	// Read the compatibility options
+	//
+	// note: they must be known before defining any mesh
+	//--------------------------------------------------------------------------
+
+	if (props->IsDefined("scene.compatibility.legacynegativescale")) {
+		const bool v = props->Get("scene.compatibility.legacynegativescale").Get<bool>();
+		if ((v != legacyNegativeScale) && (extMeshCache.GetSize() > 0))
+			throw runtime_error("scene.compatibility.legacynegativescale must be set before defining the meshes");
+		legacyNegativeScale = v;
+	}
+
 	//--------------------------------------------------------------------------
 	// Read all textures
 	//--------------------------------------------------------------------------

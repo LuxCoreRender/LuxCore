@@ -161,6 +161,7 @@ void CompiledScene::CompileGeometry() {
 				currentMeshDesc.type = slg::ocl::TYPE_EXT_TRIANGLE_INSTANCE;
 				memcpy(&currentMeshDesc.instance.trans.m, &imesh.GetTransformation().m, sizeof(float[4][4]));
 				memcpy(&currentMeshDesc.instance.trans.mInv, &imesh.GetTransformation().mInv, sizeof(float[4][4]));
+				currentMeshDesc.instance.legacyFlipNormals = (imesh.LegacyFlip() < 0.f);
 				break;
 			}
 			case TYPE_EXT_TRIANGLE_MOTION: {
@@ -185,6 +186,7 @@ void CompiledScene::CompileGeometry() {
 				}
 
 				currentMeshDesc.type = slg::ocl::TYPE_EXT_TRIANGLE_MOTION;
+				currentMeshDesc.motion.legacyNegativeScale = mmesh.IsLegacyNegativeScale();
 				
 				const MotionSystem &ms = mmesh.GetMotionSystem();
 
@@ -222,6 +224,7 @@ void CompiledScene::CompileGeometry() {
 t = 				baseMesh.get().GetLocal2World(0.f);
 				memcpy(&currentMeshDesc.triangle.appliedTrans.m, &t.m, sizeof(float[4][4]));
 				memcpy(&currentMeshDesc.triangle.appliedTrans.mInv, &t.mInv, sizeof(float[4][4]));
+				currentMeshDesc.triangle.legacyFlipNormals = (baseMesh.get().LegacyFlip() < 0.f);
 
 				isExistingInstance = false;
 				break;

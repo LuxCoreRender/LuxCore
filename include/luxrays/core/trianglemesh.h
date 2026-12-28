@@ -99,10 +99,18 @@ public:
 	// Shape (see Shape::ApplyTransform)
 	virtual void ApplyTransform(const Transform &trans) { }
 
+	// Compatibility with LuxCore v2.4 - v2.11: a transformation swapping the
+	// handedness (i.e. a mirroring) flips the normals. It must be set before
+	// applying a transformation. Instance and motion meshes inherit it from
+	// their base mesh.
+	void SetLegacyNegativeScale(const bool v) { legacyNegativeScale = v; }
+	bool IsLegacyNegativeScale() const { return legacyNegativeScale; }
+
 	friend class boost::serialization::access;
 
 private:
 	const Shape &shape;
+	bool legacyNegativeScale = false;
 
 	template<class Archive> void serialize(Archive &ar, const u_int version) {
 	}

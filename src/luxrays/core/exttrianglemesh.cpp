@@ -613,6 +613,7 @@ ShapeUPtr ExtTriangleMesh::CopyExt(
 		*shape, std::move(ts), std::move(ns), us, cs, as, bRadius);
 
 	m->SetLocal2World(appliedTrans);
+	m->SetLegacyNegativeScale(IsLegacyNegativeScale());
 
 	// Copy AOV too
 	CopyAOV(*m);
@@ -790,7 +791,8 @@ ShapeUPtr ExtTriangleMesh::Merge(
 		}
 
 		// Translate mesh indices
-		const bool reverse = transformation && transformation->SwapsHandedness();
+		const bool reverse = transformation && transformation->SwapsHandedness() &&
+				!mesh.IsLegacyNegativeScale();
 		const auto tris(mesh.GetTriangles());
 		for (u_int j = 0; j < mesh.GetTotalTriangleCount(); j++) {
 			meshTris[iIndex].v[0] = tris[j].v[0] + vIndex;
@@ -975,7 +977,7 @@ Normal ExtTriangleMesh::InterpolateTriNormal(const luxrays::Transform &local2Wor
 		return GetGeometryNormal(local2World, triIndex);
 	const Triangle &tri = tris[triIndex];
 	const float b0 = 1.f - b1 - b2;
-	return Normalize(b0 * normals[tri.v[0]] + b1 * normals[tri.v[1]] + b2 * normals[tri.v[2]]);
+	return LegacyFlip() * Normalize(b0 * normals[tri.v[0]] + b1 * normals[tri.v[1]] + b2 * normals[tri.v[2]]);
 }
 
 UV ExtTriangleMesh::InterpolateTriUV(const u_int triIndex, const float b1, const float b2,

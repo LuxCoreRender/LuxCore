@@ -115,7 +115,7 @@ BBox TriangleMesh::GetBBox() const {
 void TriangleMesh::OnShapeTransformed(const Transform &trans) {
 	appliedTrans = appliedTrans * trans;
 
-	if (trans.SwapsHandedness())
+	if (trans.SwapsHandedness() && !IsLegacyNegativeScale())
 		TriangleMesh::ReverseWinding();
 
 	// The vertices have already been transformed by the Shape: refresh the
@@ -231,6 +231,7 @@ InstanceTriangleMesh::InstanceTriangleMesh(TriangleMeshRef m, const Transform &t
 	trans = t;
 	transSwapsHandedness = t.SwapsHandedness();
 	mesh = &m;
+	SetLegacyNegativeScale(m.IsLegacyNegativeScale());
 
 	// The mesh area is compute on demand and cached
 	cachedArea = -1.f;
@@ -258,6 +259,7 @@ MotionTriangleMesh::MotionTriangleMesh(TriangleMeshRef m, const MotionSystem &ms
 {
 	motionSystem = ms;
 	mesh = &m;
+	SetLegacyNegativeScale(m.IsLegacyNegativeScale());
 
 	// The mesh area is compute on demand and cached
 	cachedArea = -1.f;

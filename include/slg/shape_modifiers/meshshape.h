@@ -34,6 +34,7 @@ public:
 
 	virtual ShapeType GetType() const override { return MESH; }
 
+	void SetLegacyNegativeScale(const bool v);
 	void SetLocal2World(const luxrays::Transform &trans);
 	void ApplyTransform(const luxrays::Transform &trans);
 
