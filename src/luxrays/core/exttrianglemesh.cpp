@@ -235,6 +235,11 @@ ExtTriangleMesh::ExtTriangleMesh(
 	vertexMap = std::move(map);
 	RebuildMappedVertices();
 
+	// The base-class area cache was computed with the local triangle indices
+	// on the canonical vertex buffer: refresh it now that the mapped vertices
+	// exist (as the other vertexMap path does)
+	TriangleMesh::Preprocess();
+
 	Preprocess();
 }
 
