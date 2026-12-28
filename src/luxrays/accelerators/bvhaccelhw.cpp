@@ -36,6 +36,9 @@ using namespace std;
 
 namespace luxrays {
 
+// bvh.cl and mbvh.cl read a node as 2 x float4
+static_assert(sizeof(ocl::BVHArrayNode) == 32, "Wrong BVHArrayNode size");
+
 class BVHKernel : public HardwareIntersectionKernel {
 public:
 	BVHKernel(HardwareIntersectionDevice &dev, const BVHAccel &bvh) :
