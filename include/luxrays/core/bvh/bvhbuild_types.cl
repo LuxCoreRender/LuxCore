@@ -19,9 +19,9 @@
  ***************************************************************************/
 
 typedef struct {
-	// Note: a struct (not an union) is used here because some OpenCL compilers reject unions of structs in buffer-resident types. The members are still exclusive: only one of
-	// them is meaningful, as tagged by nodeData below.
-	struct {
+	// Note: this must be an union: the BVH kernels read a node as 2 x float4, so
+	// its size must be 32 bytes.
+	union {
 		struct {
 			// I can not use BBox here because objects with a constructor are not
 			// allowed inside an union.
@@ -44,9 +44,7 @@ typedef struct {
 } BVHArrayNode;
 
 typedef struct {
-	// Note: a struct (not an union) is used here because some OpenCL compilers reject unions of structs in buffer-resident types. The members are still exclusive: only one of
-	// them is meaningful, as tagged by nodeData below.
-	struct {
+	union {
 		// I can not use BBox/Point/Normal here because objects with a constructor are not
 		// allowed inside an union.
 		struct {
