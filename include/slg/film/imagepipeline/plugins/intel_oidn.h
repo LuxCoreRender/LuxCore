@@ -69,7 +69,7 @@ private:
 			const float *srcBuffer, float *dstBuffer,
 			const float *albedoBuffer, const float *normalBuffer,
 			const u_int width, const u_int height,
-			const bool cleanAux) const;
+			const bool cleanAux, const char *auxInput = nullptr) const;
 	// Local outlier suppression of the denoiser input (keeps OIDN from
 	// smearing fireflies into blobs)
 	void SuppressFireflies(float *buf, const u_int width, const u_int height) const;

@@ -327,7 +327,9 @@ typedef struct {
 	unsigned int volumeLightID;
 	int priority;
 
-	union {
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by the material/volume type.
+	struct {
 		ClearVolumeParam clear;
 		HomogenousVolumeParam homogenous;
 		HeterogenousVolumeParam heterogenous;
@@ -366,7 +368,9 @@ typedef struct {
 	unsigned int evalEvaluateOpStartIndex, evalEvaluateOpLength;
 	unsigned int evalSampleOpStartIndex, evalSampleOpLength;
 
-	union {
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by the material type.
+	struct {
 		MatteParam matte;
 		RoughMatteParam roughmatte;
 		MirrorParam mirror;

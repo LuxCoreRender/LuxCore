@@ -21,7 +21,12 @@
 
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 
-#include <clew.h>
+// Khronos OpenCL headers (CL_TARGET_OPENCL_VERSION is set to 120 by the build
+// system); headers and ICD loader come from the conan packages
+// (see find_package(OpenCLHeaders)/find_package(OpenCLICDLoader)).
+// opencl.h (not just cl.h) is needed for the cl_ext.h extension entry points,
+// e.g. the clCreateProgramWithILKHR_fn typedef of cl_khr_il_program.
+#include <CL/opencl.h>
 
 #endif
 

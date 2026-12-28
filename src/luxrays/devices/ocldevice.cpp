@@ -26,7 +26,6 @@
 #include "luxrays/devices/ocldevice.h"
 #include "luxrays/kernels/kernels.h"
 #include "luxrays/utils/strutils.h"
-#include "luxrays/utils/embeddedspirv.h"
 #include <chrono>
 
 using namespace std;
@@ -91,7 +90,7 @@ void OpenCLDeviceDescription::GetPlatformsList(std::vector<cl_platform_id> &plat
 	CHECK_OCL_ERROR(clGetPlatformIDs(platformsCount, &platformsList[0], nullptr));
 }
 
-// From cl_khr_device_uuid, not defined by clew
+// From cl_khr_device_uuid, not defined by the OpenCL headers
 #if !defined(CL_DEVICE_UUID_KHR)
 #define CL_DEVICE_UUID_KHR 0x106A
 #endif
@@ -230,8 +229,7 @@ std::vector<std::string> OpenCLDevice::GetCompleteProgramParameters(
 ) const {
 	std::vector<std::string> oclProgramParameters = programParameters;
 	// Note: no LUXRAYS_OS_* related parameter here: it is not used by the
-	// kernel sources and the kernel cache hash (and the pre-compiled SPIR-V
-	// modules) must be platform independent
+	// kernel sources and the kernel cache hash must be platform independent
 	oclProgramParameters.push_back("-D LUXRAYS_OPENCL_DEVICE");
 
 	oclProgramParameters.insert(oclProgramParameters.end(),
@@ -239,28 +237,6 @@ std::vector<std::string> OpenCLDevice::GetCompleteProgramParameters(
 
 	return oclProgramParameters;
 }
-
-bool OpenCLDevice::HasEmbeddedSPIRV(const std::vector<std::string> &programParameters,
-		const std::string &programSource) const {
-	// The device must support the ingestion of the SPIR-V modules, else the
-	// embedded modules can not be used (and the kernels would silently fall
-	// back to the source compilation)
-	if (!oclKernelPersistentCache::SupportsSPIRVIngestion(deviceDesc.GetOCLDevice()))
-		return false;
-
-	// The source compiled at run time includes the OpenCL device functions
-	// preamble (see CompilePrograms())
-	const std::string fullSource =
-		luxrays::ocl::KernelSource_ocldevice_funcs + programSource;
-
-	const std::string hash = oclKernelPersistentCache::HashString(
-			oclKernelPersistentCache::ToOptsString(GetCompleteProgramParameters(programParameters))) +
-		"-" + oclKernelPersistentCache::HashString(fullSource);
-
-	std::size_t spvSize;
-	return GetEmbeddedSPIRVModule(hash, &spvSize) != nullptr;
-}
-
 HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 	const vector<string> &programParameters, const string &programSource,
 	const string &programName
@@ -280,11 +256,10 @@ HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 		programSource;
 
 	bool cached;
-	bool fromSPIRV = false;
 	string error;
 	cl_program oclProgram = kernelCache->Compile(oclContext, deviceDesc.GetOCLDevice(),
 			oclProgramParameters, oclProgramSource,
-			&cached, &error, &fromSPIRV);
+			&cached, &error);
 	if (!oclProgram) {
 		LR_LOG(deviceContext, "[" << programName << "] OpenCL program compilation error" << endl << error);
 
@@ -294,7 +269,7 @@ HardwareDeviceProgramUPtr OpenCLDevice::CompileProgram(
 	auto endTime = std::chrono::high_resolution_clock::now();
 	auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
 	LR_LOG(deviceContext, "[" << programName << "] Compilation completed in " << duration.count() << " ms" <<
-			(fromSPIRV ? " (translated from embedded SPIR-V)" : " (compiled from source)"));
+			(cached ? " (cached)" : " (compiled from source)"));
 
 	if (cached) {
 		LR_LOG(deviceContext, "[" << programName << "] Program cached");
@@ -342,13 +317,12 @@ std::vector<HardwareDeviceProgramUPtr> OpenCLDevice::CompilePrograms(
 	}
 
 	LR_LOG(deviceContext, "[" << requests.size() << " programs] OpenCL compiler: " << GetOpenCLCompilerInfo(deviceDesc.GetOCLDevice()));
-	LR_LOG(deviceContext, "[" << requests.size() << " programs] Compiling kernels in parallel");
+	LR_LOG(deviceContext, "[" << requests.size() << " programs] Compiling kernels sequentially");
 
 	std::vector<bool> cached;
-	std::vector<bool> fromSPIRV;
 	std::vector<std::string> errors;
 	std::vector<cl_program> oclPrograms = kernelCache->CompileMultiple(
-			oclContext, deviceDesc.GetOCLDevice(), kernels, &cached, &errors, &fromSPIRV);
+			oclContext, deviceDesc.GetOCLDevice(), kernels, &cached, &errors);
 
 	// Check for errors
 	for (std::size_t i = 0; i < requests.size(); ++i) {
@@ -382,8 +356,7 @@ std::vector<HardwareDeviceProgramUPtr> OpenCLDevice::CompilePrograms(
 	for (std::size_t i = 0; i < requests.size(); ++i) {
 		LR_LOG(deviceContext, "[" << requests[i].name << "] Compilation completed in " <<
 			duration.count() << " ms" <<
-			(cached[i] ? " (cached)" :
-				(fromSPIRV[i] ? " (translated from embedded SPIR-V)" : " (compiled from source)")));
+			(cached[i] ? " (cached)" : " (compiled from source)"));
 	}
 
 	return programs;
@@ -479,12 +452,18 @@ void OpenCLDevice::EnqueueKernel(HardwareDeviceKernelRPtr kernel,
 	size_t workGroupSizeArray[3];
 	ConvertHardwareRange(workGroupSize, workGroupSizeArray);
 
-	CHECK_OCL_ERROR(clEnqueueNDRangeKernel(oclQueue, oclDeviceKernel.oclKernel,
+	cl_int err = clEnqueueNDRangeKernel(oclQueue, oclDeviceKernel.oclKernel,
 			globalSize.dimensions,
 			nullptr,
 			globalSizeArray,
 			workGroupSizeArray,
-			0, nullptr, nullptr));
+			0, nullptr, nullptr);
+	if (err == CL_OUT_OF_RESOURCES)
+		throw runtime_error("OpenCL device '" + GetName() +
+				"' ran out of resources (CL_OUT_OF_RESOURCES) at kernel launch: "
+				"insufficient device memory or workgroup resources (global size " +
+				ToString(globalSizeArray[0]) + ", workgroup size " + ToString(workGroupSizeArray[0]) + ")");
+	CHECK_OCL_ERROR(err);
 }
 
 void OpenCLDevice::EnqueueReadBuffer(const HardwareDeviceBuffer *buff,
@@ -519,8 +498,14 @@ void OpenCLDevice::FlushQueue() {
 }
 
 void OpenCLDevice::FinishQueue() {
-	if (oclQueue)
-		CHECK_OCL_ERROR(clFinish(oclQueue));
+	if (oclQueue) {
+		cl_int err = clFinish(oclQueue);
+		if (err == CL_OUT_OF_RESOURCES)
+			throw runtime_error("OpenCL device '" + GetName() +
+					"' ran out of resources (CL_OUT_OF_RESOURCES) while executing queued kernels: "
+					"insufficient device memory or workgroup resources");
+		CHECK_OCL_ERROR(err);
+	}
 }
 
 //------------------------------------------------------------------------------
@@ -575,10 +560,27 @@ void OpenCLDevice::AllocBuffer(const cl_mem_flags clFlags, cl_mem *buff,
 		LR_LOG(deviceContext, "[Device " << GetName() << "] " << desc <<
 				" buffer size: " << ToMemString(size));
 
+	// Hard check against the driver-reported total device memory (20% headroom
+	// kept for driver-internal allocations): fail early with a clear message
+	// instead of an obscure CL_OUT_OF_RESOURCES at kernel launch time
+	if (GetUsedMemory() + size > deviceDesc.GetMaxMemory() * 4 / 5)
+		throw runtime_error("Insufficient memory on OpenCL device '" + GetName() +
+				"': allocating buffer '" + desc + "' of " + ToMemString(size) +
+				" would exceed 80% of CL_DEVICE_GLOBAL_MEM_SIZE (" +
+				ToMemString(deviceDesc.GetMaxMemory()) + "), already used " +
+				ToMemString(GetUsedMemory()));
+
 	cl_int error;
 	// The OpenCL API takes a non const host pointer but only reads the data
 	// (CL_MEM_COPY_HOST_PTR / CL_MEM_USE_HOST_PTR)
 	*buff = clCreateBuffer(oclContext, clFlags, size, const_cast<void *>(src), &error);
+	if (error == CL_OUT_OF_RESOURCES)
+		throw runtime_error("Insufficient memory on OpenCL device '" + GetName() +
+				"': clCreateBuffer failed with CL_OUT_OF_RESOURCES for buffer '" + desc +
+				"' of " + ToMemString(size) + " (CL_DEVICE_GLOBAL_MEM_SIZE=" +
+				ToMemString(deviceDesc.GetMaxMemory()) + ", CL_DEVICE_MAX_MEM_ALLOC_SIZE=" +
+				ToMemString(deviceDesc.GetMaxMemoryAllocSize()) + ", used " +
+				ToMemString(GetUsedMemory()) + ")");
 	CHECK_OCL_ERROR(error);
 
 	AllocMemory(OpenCLDeviceBuffer::GetSize(*buff));

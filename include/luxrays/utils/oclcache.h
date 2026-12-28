@@ -25,8 +25,7 @@
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 
 #include <mutex>
-#include <atomic>
-#include <oneapi/tbb.h>
+
 #include "luxrays/utils/ocl.h"
 #include "luxrays/utils/oclhash.h"
 
@@ -45,39 +44,32 @@ public:
 
 	virtual cl_program Compile(cl_context context, cl_device_id device,
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource,
-		bool *cached, std::string *errorStr, bool *fromSPIRV = nullptr) = 0;
+		bool *cached, std::string *errorStr) = 0;
 
-	// Compile multiple kernel programs. The default implementation compiles
-	// them sequentially; derived classes may compile them in parallel.
+	// Compile multiple kernel programs sequentially
 	virtual std::vector<cl_program> CompileMultiple(
 		cl_context context, cl_device_id device,
 		const std::vector<std::tuple<std::vector<std::string>, std::string>> &kernels,
 		std::vector<bool> *cached = nullptr,
-		std::vector<std::string> *errors = nullptr,
-		std::vector<bool> *fromSPIRV = nullptr
+		std::vector<std::string> *errors = nullptr
 	) {
 		std::vector<cl_program> programs(kernels.size(), nullptr);
 		if (cached)
 			cached->resize(kernels.size());
 		if (errors)
 			errors->resize(kernels.size());
-		if (fromSPIRV)
-			fromSPIRV->resize(kernels.size());
 
 		for (std::size_t i = 0; i < kernels.size(); ++i) {
 			const auto &[params, source] = kernels[i];
 			bool isCached = false;
-			bool isFromSPIRV = false;
 			std::string error;
 
-			programs[i] = Compile(context, device, params, source, &isCached, &error, &isFromSPIRV);
+			programs[i] = Compile(context, device, params, source, &isCached, &error);
 
 			if (cached)
 				(*cached)[i] = isCached;
 			if (errors)
 				(*errors)[i] = error;
-			if (fromSPIRV)
-				(*fromSPIRV)[i] = isFromSPIRV;
 		}
 
 		return programs;
@@ -106,7 +98,7 @@ public:
 	}
 };
 
-// Thread-safe class for OpenCL kernel compilation with parallel support
+// Thread-safe class for OpenCL kernel compilation
 class oclKernelPersistentCache : public oclKernelCache {
 public:
 	oclKernelPersistentCache(const std::string &applicationName);
@@ -114,22 +106,17 @@ public:
 
 	virtual cl_program Compile(cl_context context, cl_device_id device,
 		const std::vector<std::string> &kernelsParameters, const std::string &kernelSource,
-		bool *cached, std::string *errorStr, bool *fromSPIRV = nullptr);
+		bool *cached, std::string *errorStr);
 
-	// Parallel compilation support
-	//------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 
-	// Enable/disable parallel compilation
-	static void SetParallelCompilation(bool enable);
-	static bool IsParallelCompilationEnabled();
-
-	// Compile multiple kernels in parallel using TBB
+	// Compile multiple kernels sequentially (some OpenCL drivers abort the
+	// process when several programs are built concurrently)
 	virtual std::vector<cl_program> CompileMultiple(
 		cl_context context, cl_device_id device,
 		const std::vector<std::tuple<std::vector<std::string>, std::string>> &kernels,
 		std::vector<bool> *cached = nullptr,
-		std::vector<std::string> *errors = nullptr,
-		std::vector<bool> *fromSPIRV = nullptr
+		std::vector<std::string> *errors = nullptr
 	);
 
 	static std::string HashString(const std::string &ss) {
@@ -138,11 +125,6 @@ public:
 	static u_int HashBin(const char *s, const size_t size) {
 		return OCLKernelHashBin(s, size);
 	}
-
-	// Check if a device supports the ingestion of SPIR-V modules (i.e. the
-	// cl_khr_il_program extension and the clCreateProgramWithIL entry point).
-	// The platform of the device is returned through 'platform' if not null.
-	static bool SupportsSPIRVIngestion(cl_device_id device, cl_platform_id *platform = nullptr);
 
 	static std::filesystem::path GetCacheDir(const std::string &applicationName);
 
@@ -168,9 +150,6 @@ private:
 	
 	// Thread safety
 	std::mutex cacheMutex;
-	
-	// Parallel compilation state
-	static std::atomic<bool> parallelCompilationEnabled;
 };
 
 }

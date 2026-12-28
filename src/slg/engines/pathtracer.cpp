@@ -711,8 +711,8 @@ void PathTracer::ConnectToEye(IntersectionDeviceRef device,
 		const LightSource &light, const BSDF &bsdf, 
 		const Spectrum &flux, const LightPathInfo &pathInfo,
 		vector<SampleResult> &sampleResults) const {
-	// I don't connect camera invisible objects with the eye
-	if (bsdf.IsCameraInvisible() || bsdf.IsDelta())
+	// I don't connect camera invisible and holdout objects with the eye
+	if (bsdf.IsCameraInvisible() || bsdf.IsHoldout() || bsdf.IsDelta())
 		return;
 
 	float filmX, filmY;

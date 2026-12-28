@@ -16,21 +16,30 @@
  * limitations under the License.
  ***************************************************************************/
 
-#include "luxrays/utils/embeddedspirv.h"
+#include "luxrays/kernels/kernelpath.h"
 
-// Stub used when the SPIR-V pre-compilation of the kernels is disabled
-// (LUXRAYS_PRECOMPILE_SPIRV CMake option)
+using namespace luxrays;
 
-namespace luxrays {
+KernelPath luxrays::SelectKernelPath(const DeviceDescriptions &devices) {
+	// 1. CUDA: run-time compilation
+	for (const auto &desc : devices)
+		if (desc.get().GetType() & DEVICE_TYPE_CUDA_ALL)
+			return KernelPath::CUDA_RUNTIME;
 
-const unsigned char *GetEmbeddedSPIRVModule(const std::string &hash, std::size_t *size) {
-	if (size)
-		*size = 0;
-	return nullptr;
+	// 2. OpenCL: compile from source at run time
+	for (const auto &desc : devices)
+		if (desc.get().GetType() & DEVICE_TYPE_OPENCL_ALL)
+			return KernelPath::OPENCL_SOURCE;
+
+	return KernelPath::OPENCL_SOURCE;
 }
 
-bool HasEmbeddedSPIRVModules() {
-	return false;
-}
-
+std::string luxrays::KernelPathToString(const KernelPath path) {
+	switch (path) {
+		case KernelPath::CUDA_RUNTIME:
+			return "CUDA (run-time compilation)";
+		case KernelPath::OPENCL_SOURCE:
+			return "OpenCL (source compilation)";
+	}
+	return "unknown";
 }

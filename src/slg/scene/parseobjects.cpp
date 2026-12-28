@@ -144,7 +144,7 @@ void Scene::ParseObjects(const Properties &props) {
 						auto &mesh = extMeshCache.GetExtMesh(pendings[i].meshName);
 						auto scnObj = std::make_unique<SceneObject>(
 							mesh, *pendings[i].mat, pendings[i].objID,
-							pendings[i].cameraInvisible);
+							pendings[i].cameraInvisible, pendings[i].holdout);
 						scnObj->SetName(pendings[i].objName);
 						pendings[i].scnObj = std::move(scnObj);
 					}
@@ -397,6 +397,7 @@ Scene::PendingObject Scene::ParseObjectDefinition(const u_int defaultObjID, cons
 
 	p.objID = PropGet(props, skey(propName, ".id"), defaultObjID);
 	p.cameraInvisible = PropGet(props, skey(propName, ".camerainvisible"), false);
+	p.holdout = PropGet(props, skey(propName, ".holdout"), false);
 
 	return p;
 }
@@ -413,7 +414,7 @@ SceneObjectUPtr Scene::DefineParsedObject(PendingObject &p, const Properties &pr
 		: extMeshCache.GetExtMesh(p.meshName);
 
 	// Build the scene object
-	auto scnObj = std::make_unique<SceneObject>(mesh, *p.mat, p.objID, p.cameraInvisible);
+	auto scnObj = std::make_unique<SceneObject>(mesh, *p.mat, p.objID, p.cameraInvisible, p.holdout);
 	scnObj->SetName(p.objName);
 
 	if (PropDefined(props, skey(propName, ".bake.combined.file"))) {
@@ -497,7 +498,7 @@ void Scene::DuplicateObject(const std::string &srcObjName, const std::string &ds
 	const u_int objID = (dstObjID == 0xffffffff) ? srcObj.GetID() : dstObjID;
 
 	auto dstObj = std::make_unique<SceneObject>(
-		newMesh, srcObj.GetMaterial(), objID, srcObj.IsCameraInvisible()
+		newMesh, srcObj.GetMaterial(), objID, srcObj.IsCameraInvisible(), srcObj.IsHoldout()
 	);
 
 	dstObj->SetName(dstObjName);
@@ -585,7 +586,7 @@ static void BuildDuplicateInstance(SceneObject &srcObj, ExtTriangleMesh &baseMes
 	iMesh->SetName(instShapeName);
 	auto obj = std::make_unique<SceneObject>(
 			*iMesh, srcMat, (objID == 0xffffffff) ? srcObjID : objID,
-			camInvisible
+			camInvisible, srcObj.IsHoldout()
 	);
 	obj->SetName(dstObjName);
 
@@ -764,7 +765,7 @@ void Scene::DuplicateObject(const std::string &srcObjName, const std::string &ds
 	const u_int objID = (dstObjID == 0xffffffff) ? srcObj.GetID() : dstObjID;
 
 	auto dstObj = std::make_unique<SceneObject>(
-		newMesh, srcObj.GetMaterial(), objID, srcObj.IsCameraInvisible()
+		newMesh, srcObj.GetMaterial(), objID, srcObj.IsCameraInvisible(), srcObj.IsHoldout()
 	);
 	dstObj->SetName(dstObjName);
 	auto [dstObjRef, oldObjPtr] = objDefs.DefineSceneObject(std::move(dstObj));

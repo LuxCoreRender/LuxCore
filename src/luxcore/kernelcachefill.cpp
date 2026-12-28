@@ -18,12 +18,12 @@
 
 #include <bit>
 #include <boost/algorithm/string.hpp>
-#include <oneapi/tbb.h>
 
 #include "luxcore/luxcorelogger.h"
 #include "luxcore/luxcore.h"
 #include "luxcore/luxcoreimpl.h"
 #include "slg/slg.h"
+#include "luxrays/core/context.h"
 #include "luxrays/utils/buffer.h"
 
 using namespace std;
@@ -350,8 +350,32 @@ static void KernelCacheFillImpl(
 
 	// Log start of kernel cache filling
 	LC_LOG("====================================================================");
-	LC_LOG("Starting parallel kernel compilation for " << count << " OpenCL render engines");
+	LC_LOG("Starting kernel compilation for " << count << " OpenCL render engines");
 	LC_LOG("====================================================================");
+
+	// Trigger the (once-only, single-threaded) hardware device detection and
+	// its logging before the compilation, so that the detection messages are
+	// gathered and ordered instead of interleaved
+	luxrays::Context detectionContext(slg::LuxRays_DebugHandler, nullptr);
+
+	// When the user did not provide opencl.devices.select, select all the
+	// OpenCL devices (and no CUDA one): -k fills the OpenCL kernel caches, and
+	// the default rule "use only CUDA devices when at least one is available"
+	// would otherwise leave the OpenCL engines without any device
+	if (!config.IsDefined("opencl.devices.select")) {
+		// The selection string covers the OpenCL and CUDA devices only (in
+		// this order), like OCLRenderEngine builds its device list
+		string select;
+		for (const auto &desc : detectionContext.GetAvailableDeviceDescriptions()) {
+			const luxrays::DeviceType type = desc.get().GetType();
+			if (type & luxrays::DEVICE_TYPE_OPENCL_ALL)
+				select += '1';
+			else if (type & luxrays::DEVICE_TYPE_CUDA_ALL)
+				select += '0';
+		}
+		if (!select.empty())
+			config.Set(Property("opencl.devices.select")(select));
+	}
 
 	// Prepare configuration properties for each render engine
 	std::vector<std::pair<std::string, Properties>> engineConfigs;
@@ -378,30 +402,28 @@ static void KernelCacheFillImpl(
 		engineConfigs.emplace_back(renderEngineType, std::move(cfgProps));
 	}
 
-	// Parallel kernel compilation using TBB
+	// Sequential kernel compilation (some OpenCL drivers, e.g. Intel IGC,
+	// abort the whole process when several programs are built concurrently)
 	const double compilationStartTime = WallClockTime();
-	tbb::parallel_for(tbb::blocked_range<size_t>(0, count),
-		[&](const tbb::blocked_range<size_t> &range) {
-			for (size_t i = range.begin(); i < range.end(); ++i) {
-				const auto &[renderEngineType, cfgProps] = engineConfigs[i];
-				
-				LC_LOG("[" << renderEngineType << "] Compiling kernels...");
-				
-				// Call progress handler if provided (note: not thread-safe, but for logging it's okay)
-				if (ProgressHandler) {
-					ProgressHandler(i, count);
-				}
-				
-				// Build the test scene and compile its kernels
-				// (slg::compileOnlyMode is set, so nothing is rendered)
-				RenderTestScene(cfgProps, Properties());
-				
-				LC_LOG("[" << renderEngineType << "] Kernel compilation completed");
-			}
-		});
+	for (size_t i = 0; i < count; ++i) {
+		const auto &[renderEngineType, cfgProps] = engineConfigs[i];
+
+		LC_LOG("[" << renderEngineType << "] Compiling kernels...");
+
+		// Call progress handler if provided
+		if (ProgressHandler) {
+			ProgressHandler(i, count);
+		}
+
+		// Build the test scene and compile its kernels
+		// (slg::compileOnlyMode is set, so nothing is rendered)
+		RenderTestScene(cfgProps, Properties());
+
+		LC_LOG("[" << renderEngineType << "] Kernel compilation completed");
+	}
 
 	LC_LOG("====================================================================");
-	LC_LOG("Parallel kernel compilation completed for all OpenCL engines in " <<
+	LC_LOG("Kernel compilation completed for all OpenCL engines in " <<
 			(WallClockTime() - compilationStartTime) << " seconds");
 	LC_LOG("====================================================================");
 }

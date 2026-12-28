@@ -43,6 +43,10 @@ target_link_libraries(pyluxcore PRIVATE
     embree::embree
 )
 
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(pyluxcore PRIVATE ${LUXRAYS_OPENCL_LIBS})
+endif()
+
 if(APPLE)
   target_link_libraries(pyluxcore PRIVATE OpenMP::OpenMP)
 else()

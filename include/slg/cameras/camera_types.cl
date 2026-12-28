@@ -104,7 +104,9 @@ typedef struct {
 
 	CameraBase base;
 
-	union {
+	// Note: a struct, not an union: some OpenCL compilers reject unions of structs in buffer-resident types. The members
+	// are still exclusive, as tagged by CameraType type above.
+	struct {
 		PerspectiveCamera persp;
 		OrthographicCamera ortho;
 		StereoCamera stereo;

@@ -56,67 +56,8 @@ on:
   push:
 
 jobs:
-  # The OpenCL kernels are pre-compiled in SPIR-V format once (the format
-  # is platform and python independent) and the result is served to all the
-  # build legs (which don't need a clang anymore)
-  bake-spirv:
-    name: Bake SPIR-V modules
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-
-    steps:
-      - name: Checkout main repository (standard context)
-        if: ${{ !env.ACT }}
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ inputs.repository }}
-          ref: ${{ inputs.ref }}
-
-      - name: Checkout main repository (act context)
-        if: env.ACT
-        uses: actions/checkout@v6
-
-      - name: Set up Clang
-        uses: egor-tensin/setup-clang@v2
-        with:
-          version: latest
-          platform: x64
-
-      - name: Install build tools
-        shell: bash
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y libboost-dev
-
-          # On Ubuntu, the clang SPIR-V target delegates to the external
-          # SPIRV-LLVM-Translator: install the version matching the clang
-          # one and expose it with the name clang looks for
-          CLANG_MAJOR=$(clang --version | grep -oE 'version [0-9]+' | grep -oE '[0-9]+')
-          sudo apt-get install -y "llvm-spirv-${CLANG_MAJOR}"
-          sudo ln -sf "/usr/bin/llvm-spirv-${CLANG_MAJOR}" /usr/local/bin/llvm-spirv
-
-      - name: Bake the SPIR-V modules
-        shell: bash
-        run: |
-          # The bake is done by a dependency-free standalone project (see
-          # build-system/spirv): no LuxCoreDeps, no conan, no 'make deps',
-          # only the system g++ and clang. The configure fails with a clear
-          # error if the clang can not compile OpenCL C in SPIR-V format.
-          cmake -S build-system/spirv -B bake-build
-          cmake --build bake-build -j 4
-
-          # Check that the modules have actually been baked
-          test -f bake-build/baked/spirvmanifest.txt
-
-      - name: Upload the SPIR-V modules
-        uses: actions/upload-artifact@v5
-        with:
-          name: spirv-baked
-          path: bake-build/baked/
-
   build-wheels:
     name: Build wheel ${{ matrix.os }}-3.${{ matrix.python-minor }}
-    needs: [bake-spirv]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     strategy:
@@ -250,12 +191,6 @@ jobs:
         with:
           arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
-      - name: Download the pre-baked SPIR-V modules
-        uses: actions/download-artifact@v5
-        with:
-          name: spirv-baked
-          path: spirv-baked
-
       - name: Prepare Linux
         if: runner.os == 'Linux'
         shell: bash
@@ -374,7 +309,6 @@ jobs:
             DEPS_WITHOUT_SUDO=1
           # Note: CIBW_ENVIRONMENT_LINUX REPLACES CIBW_ENVIRONMENT (not in
           # addition to it): it must repeat the whole environment, plus the
-          # pre-baked SPIR-V modules directory (inside the container, the
           # repository is mounted under /project)
           CIBW_ENVIRONMENT_LINUX: >
             SKBUILD_CMAKE_ARGS='--preset conan-default;--log-level=VERBOSE;-DLUXCORE_VERSION=${{ steps.output-version.outputs.version }};-G Ninja Multi-Config'
@@ -382,7 +316,6 @@ jobs:
             GH_TOKEN=${{ secrets.GITHUB_TOKEN }}
             LUX_BUILD_TYPE=${{ env.BUILD_TYPE }}
             DEPS_WITHOUT_SUDO=1
-            LUXRAYS_SPIRV_BAKED_DIR=/project/spirv-baked
           CIBW_ENVIRONMENT_PASS_LINUX: |
             CC
             CXX
@@ -483,11 +416,6 @@ jobs:
             docker;
             create_args:
               --mount type=bind,source=${{ env.CCACHE_DIR }},target=/root/.ccache
-          # The pre-baked SPIR-V modules for the OpenCL kernels
-          # pre-compilation (only used on Windows: on Linux the variable is
-          # set through CIBW_ENVIRONMENT_LINUX, on macOS the pre-compilation
-          # is disabled)
-          LUXRAYS_SPIRV_BAKED_DIR: ${{ github.workspace }}\spirv-baked
 
         with:
             package-dir: .

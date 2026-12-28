@@ -22,6 +22,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <oneapi/tbb.h>
+
 #include "luxrays/utils/strutils.h"
 #include "slg/shape_modifiers/subdiv_envelope.h"
 #include "slg/shape_modifiers/tessellate_core.h"

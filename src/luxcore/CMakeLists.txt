@@ -93,6 +93,11 @@ target_link_libraries(luxcore PRIVATE
     embree::embree
     luxparser
 )
+
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  # luxcoreimpl.h pulls slg/luxrays headers that include CL/cl.h
+  target_link_libraries(luxcore PRIVATE ${LUXRAYS_OPENCL_LIBS})
+endif()
 target_link_libraries(luxcore_static PRIVATE
     # See the KERNEL_ARCHIVES_LINK definition in the main CMakeLists.txt
     ${KERNEL_ARCHIVES_LINK}
@@ -106,6 +111,10 @@ target_link_libraries(luxcore_static PRIVATE
     embree::embree
     luxparser
 )
+
+if(NOT LUXRAYS_DISABLE_OPENCL)
+  target_link_libraries(luxcore_static PRIVATE ${LUXRAYS_OPENCL_LIBS})
+endif()
 
 add_definitions(-DCPP_API_EXPORTS ${VISIBILITY_FLAGS}) # for controlling visibility
 link_directories (${SLG_LIB_DIR} ${LuxRays_LIB_DIR})
