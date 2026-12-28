@@ -40,6 +40,10 @@ MeshShape::MeshShape(const string &fileName) {
 MeshShape::~MeshShape() {
 }
 
+void MeshShape::SetLegacyNegativeScale(const bool v) {
+	mesh->SetLegacyNegativeScale(v);
+}
+
 void MeshShape::SetLocal2World(const luxrays::Transform &trans) {
 	mesh->SetLocal2World(trans);
 }

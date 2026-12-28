@@ -332,14 +332,13 @@ public:
 	bool HasNormals() const override { return bool(normals); }
 
 	Normal GetGeometryNormal(const luxrays::Transform &local2World, const u_int triIndex) const override {
-		// Pre-computed geometry normals already factor appliedTransSwapsHandedness
 		return triNormals[triIndex];
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int triIndex, const u_int vertIndex) const override {
-		return (appliedTransSwapsHandedness ? -1.f : 1.f) * normals[tris[triIndex].v[vertIndex]];
+		return LegacyFlip() * normals[tris[triIndex].v[vertIndex]];
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int vertIndex) const override {
-		return (appliedTransSwapsHandedness ? -1.f : 1.f) * normals[vertIndex];
+		return LegacyFlip() * normals[vertIndex];
 	}
 
 	UV GetUV(const u_int vertIndex, const u_int layerIndex) const override { return uvs[layerIndex][vertIndex]; }
@@ -355,6 +354,12 @@ public:
 	// shared vertex buffer: rotate the vertex normals (copy-on-write when
 	// shared) and refresh the derived data
 	void OnShapeTransformed(const Transform &trans) override;
+	void ReverseWinding() override;
+
+	// -1 if the shading normals have to be flipped (see SetLegacyNegativeScale())
+	float LegacyFlip() const {
+		return (IsLegacyNegativeScale() && appliedTrans.SwapsHandedness()) ? -1.f : 1.f;
+	}
 
 	Normal InterpolateTriNormal(const luxrays::Transform &local2World, const u_int triIndex,
 			const float b1, const float b2) const override;
@@ -602,14 +607,19 @@ public:
 	bool HasVertexAOV(const u_int layerIndex) const override { return static_cast<const ExtTriangleMesh&>(*mesh).HasVertexAOV(layerIndex); }
 	bool HasTriAOV(const u_int layerIndex) const override { return static_cast<const ExtTriangleMesh&>(*mesh).HasTriAOV(layerIndex); }
 
+	// -1 if the normals have to be flipped (see SetLegacyNegativeScale())
+	float LegacyFlip() const {
+		return (IsLegacyNegativeScale() && transSwapsHandedness) ? -1.f : 1.f;
+	}
+
 	Normal GetGeometryNormal(const luxrays::Transform &local2World, const u_int triIndex) const override {
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetGeometryNormal(Transform::TRANS_IDENTITY, triIndex));
+		return LegacyFlip() * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetGeometryNormal(Transform::TRANS_IDENTITY, triIndex));
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int triIndex, const u_int vertIndex) const override {
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(Transform::TRANS_IDENTITY, triIndex, vertIndex));
+		return LegacyFlip() * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(Transform::TRANS_IDENTITY, triIndex, vertIndex));
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int vertIndex) const override {
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(Transform::TRANS_IDENTITY, vertIndex));
+		return LegacyFlip() * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(Transform::TRANS_IDENTITY, vertIndex));
 	}
 	UV GetUV(const unsigned vertIndex, const u_int layerIndex) const override {
 		return static_cast<const ExtTriangleMesh&>(*mesh).GetUV(vertIndex, layerIndex);
@@ -633,7 +643,7 @@ public:
 
 	Normal InterpolateTriNormal(const luxrays::Transform &local2World,
 			const u_int triIndex, const float b1, const float b2) const override {
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(trans * static_cast<const ExtTriangleMesh&>(*mesh).InterpolateTriNormal(
+		return LegacyFlip() * Normalize(trans * static_cast<const ExtTriangleMesh&>(*mesh).InterpolateTriNormal(
 				Transform::TRANS_IDENTITY, triIndex, b1, b2));
 	}
 
@@ -714,17 +724,19 @@ public:
 	bool HasVertexAOV(const u_int layerIndex) const override { return static_cast<const ExtTriangleMesh&>(*mesh).HasVertexAOV(layerIndex); }
 	bool HasTriAOV(const u_int layerIndex) const override { return static_cast<const ExtTriangleMesh&>(*mesh).HasTriAOV(layerIndex); }
 
+	// -1 if the normals have to be flipped (see SetLegacyNegativeScale())
+	float LegacyFlip(const luxrays::Transform &local2World) const {
+		return (IsLegacyNegativeScale() && local2World.SwapsHandedness()) ? -1.f : 1.f;
+	}
+
 	Normal GetGeometryNormal(const luxrays::Transform &local2World, const u_int triIndex) const override {
-		const bool transSwapsHandedness = local2World.SwapsHandedness();
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetGeometryNormal(local2World, triIndex));
+		return LegacyFlip(local2World) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetGeometryNormal(local2World, triIndex));
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int triIndex, const u_int vertIndex) const override {
-		const bool transSwapsHandedness = local2World.SwapsHandedness();
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(local2World, triIndex, vertIndex));
+		return LegacyFlip(local2World) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(local2World, triIndex, vertIndex));
 	}
 	Normal GetShadeNormal(const luxrays::Transform &local2World, const u_int vertIndex) const override {
-		const bool transSwapsHandedness = local2World.SwapsHandedness();
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(local2World, vertIndex));
+		return LegacyFlip(local2World) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).GetShadeNormal(local2World, vertIndex));
 	}
 	UV GetUV(const unsigned vertIndex, const u_int layerIndex) const override {
 		return static_cast<const ExtTriangleMesh&>(*mesh).GetUV(vertIndex, layerIndex);
@@ -748,8 +760,7 @@ public:
 
 	Normal InterpolateTriNormal(const luxrays::Transform &local2World,
 			const u_int triIndex, const float b1, const float b2) const override {
-		const bool transSwapsHandedness = local2World.SwapsHandedness();
-		return (transSwapsHandedness ? -1.f : 1.f) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).InterpolateTriNormal(
+		return LegacyFlip(local2World) * Normalize(local2World * static_cast<const ExtTriangleMesh&>(*mesh).InterpolateTriNormal(
 				local2World, triIndex, b1, b2));
 	}
 

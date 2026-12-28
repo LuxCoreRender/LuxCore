@@ -679,6 +679,8 @@ luxrays::ShapeUPtr ParseDataImportingShape(
 				props.Get(Property(propName + ".ply")("")).Get<std::string>())
 		);
 
+		// It must be set before applying the transformation
+		meshShape->SetLegacyNegativeScale(scene.IsLegacyNegativeScale());
 		if (props.IsDefined(propName + ".transformation")) {
 			// Apply the transformation
 			const Matrix4x4 mat = props.Get(Property(propName +
@@ -698,6 +700,8 @@ luxrays::ShapeUPtr ParseDataImportingShape(
 			CreateInlinedShape(shapeName, propName, props)
 		);
 
+		// It must be set before applying the transformation
+		meshShape->SetLegacyNegativeScale(scene.IsLegacyNegativeScale());
 		if (props.IsDefined(propName + ".transformation")) {
 			// Apply the transformation
 			const Matrix4x4 mat = props.Get(Property(propName +

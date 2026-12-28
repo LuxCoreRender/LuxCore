@@ -22,16 +22,20 @@
 
 typedef struct {
 	Transform appliedTrans;
-	int appliedTransSwapsHandedness;
+	// Only for scene.compatibility.legacynegativescale
+	int legacyFlipNormals;
 } TriangleMeshParam;
 
 typedef struct {
 	Transform trans;
-	int transSwapsHandedness;
+	// Only for scene.compatibility.legacynegativescale
+	int legacyFlipNormals;
 } TriangleInstanceMeshParam;
 
 typedef struct {
 	MotionSystem motionSystem;
+	// Only for scene.compatibility.legacynegativescale
+	int legacyNegativeScale;
 } TriangleMotionMeshParam;
 
 typedef struct {

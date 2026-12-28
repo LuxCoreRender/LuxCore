@@ -1416,6 +1416,9 @@ static void Scene_DefineMesh1(
   // Register as a submesh (ref) so the shape transform propagates to it
   shape->AddSubmesh(*mesh);
 
+  // It must be set before applying the transformation
+  mesh->SetLegacyNegativeScale(scene->GetSlgScene().IsLegacyNegativeScale());
+
   // Apply the transformation if required
   if (!transformation.is_none()) {
   	float mat[16];
@@ -1530,6 +1533,9 @@ static void Scene_DefineMeshExt1(
 	);
 	// Register as a submesh (ref) so the shape transform propagates to it
 	shape->AddSubmesh(*mesh);
+
+	// It must be set before applying the transformation
+	mesh->SetLegacyNegativeScale(scene->GetSlgScene().IsLegacyNegativeScale());
 
 	// Apply the transformation if required
 	if (!transformation.is_none()) {
@@ -1982,7 +1988,8 @@ static ParsedExtMesh parseExtMeshArgs(
 static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
 	ParsedExtMesh &a,
 	const luxrays::Shape &groupShape,
-	const luxrays::VertexBuffer *canonical
+	const luxrays::VertexBuffer *canonical,
+	const bool legacyNegativeScale
 ) {
 	const uint32_t *vi = a.viRaw;
 	const size_t viN = a.viCount;
@@ -2043,8 +2050,13 @@ static luxrays::ExtTriangleMeshUPtr buildGlobalSubmesh(
 
 	if (!a.upairs.empty())
 		mesh->SetCreases(std::move(a.upairs), std::move(a.weights));
-	if (a.luxtrans.has_value())
+	mesh->SetLegacyNegativeScale(legacyNegativeScale);
+	if (a.luxtrans.has_value()) {
 		mesh->SetLocal2World(a.luxtrans.value());
+		// The points are already transformed: ApplyTransform() is not called
+		if (a.luxtrans->SwapsHandedness() && !legacyNegativeScale)
+			mesh->ReverseWinding();
+	}
 
 	// Optional constant per-triangle AOV (e.g. material slot)
 	if (a.tri_aov_index >= 0) {
@@ -2219,6 +2231,7 @@ static luxrays::ShapeUPtr buildExtMesh(
 	shape->AddSubmesh(*newMesh);
 	newMesh->SetName(a.meshName);
 	newMesh->SetShapeName(shapeName);
+	newMesh->SetLegacyNegativeScale(scene->GetSlgScene().IsLegacyNegativeScale());
 
 	if (!a.upairs.empty())
 		newMesh->SetCreases(std::move(a.upairs), std::move(a.weights));
@@ -2245,6 +2258,10 @@ static luxrays::ShapeUPtr buildExtMesh(
 		newMesh->SetLocal2World(srcTrans);
 	else if (a.luxtrans.has_value())
 		newMesh->ApplyTransform(a.luxtrans.value());
+	// The points are already transformed: ApplyTransform() is not called
+	if ((srcTriMesh || pointsAlreadyTransformed) && srcTrans.SwapsHandedness() &&
+			!newMesh->IsLegacyNegativeScale())
+		newMesh->ReverseWinding();
 
 	// Optional constant per-triangle AOV (e.g. material slot): built and
 	// set here, with the GIL released and before the scene insertion, so
@@ -2592,7 +2609,8 @@ static void Scene_DefineShapeExt(const SceneImplPtr &scene, const py::dict &payl
 		[&](const tbb::blocked_range<size_t> &r) {
 			for (size_t i = r.begin(); i < r.end(); ++i) {
 				if (parsed[i].hasVertexIndices && canonicalPtr && groupShapePtr)
-					builtMeshes[i] = buildGlobalSubmesh(parsed[i], *groupShapePtr, canonicalPtr);
+					builtMeshes[i] = buildGlobalSubmesh(parsed[i], *groupShapePtr, canonicalPtr,
+							scene->GetSlgScene().IsLegacyNegativeScale());
 				else
 					built[i] = buildExtMesh(scene, parsed[i], nullptr, canonicalPtr);
 			}

@@ -73,8 +73,6 @@ TriangleMesh::TriangleMesh(const Shape &shape, TriangleBuffer&& meshTris) :
 	const auto meshTriCount = tris.Count();
 	assert (meshTriCount > 0);
 
-	appliedTransSwapsHandedness = false;
-
 	// Check if the buffer has really been allocated with AllocVerticesBuffer() or not.
 	if (not std::ranges::equal(shape.GetVertices().GetPad(), VERTEXPAD)) {
 		std::string msg =
@@ -116,12 +114,25 @@ BBox TriangleMesh::GetBBox() const {
 
 void TriangleMesh::OnShapeTransformed(const Transform &trans) {
 	appliedTrans = appliedTrans * trans;
-	appliedTransSwapsHandedness = appliedTrans.SwapsHandedness();
+
+	if (trans.SwapsHandedness() && !IsLegacyNegativeScale())
+		TriangleMesh::ReverseWinding();
 
 	// The vertices have already been transformed by the Shape: refresh the
 	// derived data (area, bbox cache; ExtTriangleMesh also refreshes the
 	// triangle normals)
 	Preprocess();
+}
+
+void TriangleMesh::ReverseWinding() {
+	// The triangles can be shared with other meshes or be external memory:
+	// never modify them in place
+	TriangleBuffer newTris;
+	newTris.Set(tris);
+	for (size_t i = 0; i < newTris.Count(); ++i)
+		std::swap(newTris[i].v[1], newTris[i].v[2]);
+
+	tris = std::move(newTris);
 }
 
 std::span<const Triangle> TriangleMesh::GetTriangles() const {
@@ -220,6 +231,7 @@ InstanceTriangleMesh::InstanceTriangleMesh(TriangleMeshRef m, const Transform &t
 	trans = t;
 	transSwapsHandedness = t.SwapsHandedness();
 	mesh = &m;
+	SetLegacyNegativeScale(m.IsLegacyNegativeScale());
 
 	// The mesh area is compute on demand and cached
 	cachedArea = -1.f;
@@ -247,6 +259,7 @@ MotionTriangleMesh::MotionTriangleMesh(TriangleMeshRef m, const MotionSystem &ms
 {
 	motionSystem = ms;
 	mesh = &m;
+	SetLegacyNegativeScale(m.IsLegacyNegativeScale());
 
 	// The mesh area is compute on demand and cached
 	cachedArea = -1.f;
