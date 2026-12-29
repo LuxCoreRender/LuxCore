@@ -275,6 +275,8 @@ typedef struct {
 	unsigned int depthTexIndex;
 	unsigned int indexTexIndex;
 	int multibounce;
+	// Only for scene.compatibility.legacyglossycoating
+	int legacy;
 } GlossyCoatingParam;
 
 typedef struct {

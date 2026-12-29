@@ -107,6 +107,8 @@ PropertiesUPtr Scene::ToProperties(const bool useRealFileName) const {
 	// Write the compatibility options
 	if (legacyNegativeScale)
 		props->Set(Property("scene.compatibility.legacynegativescale")(true));
+	if (legacyGlossyCoating)
+		props->Set(Property("scene.compatibility.legacyglossycoating")(true));
 
 	// Write the camera information
 	if (camera)
@@ -632,6 +634,14 @@ void Scene::Parse(PropertiesRPtr props) {
 		if ((v != legacyNegativeScale) && (extMeshCache.GetSize() > 0))
 			throw runtime_error("scene.compatibility.legacynegativescale must be set before defining the meshes");
 		legacyNegativeScale = v;
+	}
+
+	if (props->IsDefined("scene.compatibility.legacyglossycoating")) {
+		const bool v = props->Get("scene.compatibility.legacyglossycoating").Get<bool>();
+		if (v != legacyGlossyCoating) {
+			legacyGlossyCoating = v;
+			editActions.AddAction(MATERIALS_EDIT);
+		}
 	}
 
 	//--------------------------------------------------------------------------

@@ -447,7 +447,10 @@ OPENCL_FORCE_INLINE void GlossyCoatingMaterial_Sample(__global const Material* r
 		// Coating fresnel factor
 		float3 H = MAKE_FLOAT3((sampledDir).x + fixedDir.x, (sampledDir).y + fixedDir.y,
 			(sampledDir).z - fixedDir.z);
-		const float HLength = dot(H, H);
+		// Only for scene.compatibility.legacyglossycoating: LuxCore v2.4 - v2.11
+		// used the squared length
+		const float HLength2 = dot(H, H);
+		const float HLength = material->glossycoating.legacy ? HLength2 : sqrt(HLength2);
 		
 		float3 S;
 		// I have to handle the case when HLength is 0.0 (or nearly 0.f) in
@@ -532,7 +535,10 @@ OPENCL_FORCE_INLINE void GlossyCoatingMaterial_SampleMatBaseSample(__global cons
 	const float3 baseF = resultMatBase * pdfWMatBase;
 	const float basePdf = pdfWMatBase;
 	const float3 sampledDir = sampledDirMatBase;
-	const BSDFEvent event = pdfWMatBase;
+	// Only for scene.compatibility.legacyglossycoating: LuxCore v2.4 - v2.11 used
+	// the pdf as event
+	const BSDFEvent event = material->glossycoating.legacy ?
+		(BSDFEvent)pdfWMatBase : eventMatBase;
 
 	// Don't add the coating scattering if the base sampled
 	// component is specular

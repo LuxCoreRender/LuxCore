@@ -365,6 +365,8 @@ public:
 
 	// scene.compatibility.legacynegativescale (see Mesh::SetLegacyNegativeScale())
 	bool IsLegacyNegativeScale() const { return legacyNegativeScale; }
+	// scene.compatibility.legacyglossycoating (used by the GPU engines only)
+	bool IsLegacyGlossyCoating() const { return legacyGlossyCoating; }
 
 	void moveToTrash(luxrays::NamedObjectUPtr&&);
 	void emptyTrash();
@@ -423,6 +425,7 @@ protected:
 
 	bool enableParsePrint;
 	bool legacyNegativeScale = false;
+	bool legacyGlossyCoating = false;
 	friend class boost::serialization::access;
 
 private:

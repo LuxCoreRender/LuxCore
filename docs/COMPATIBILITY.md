@@ -1,7 +1,7 @@
 # Compatibility options
 
 The `scene.compatibility.*` properties keep the look of old scenes. All of them
-are off by default. They must be set before the meshes are defined.
+are off by default. Set them before the meshes are defined.
 
 ## scene.compatibility.legacynegativescale
 
@@ -19,3 +19,13 @@ The option is for the whole scene. To add a new mirrored object to an old scene,
 apply the scale in the 3D software first (Blender: Ctrl+A > Scale) and check the
 normals. The object has no negative scale any more, and it renders in the same way
 with the option on or off.
+
+## scene.compatibility.legacyglossycoating
+
+Default: `false`.
+
+In LuxCore v2.4 - v2.11 the Glossy Coating material was too dark on the GPU: a
+part of the light was lost. The CPU was right.
+
+Set the property to `true` to render an old scene on the GPU as in LuxCore
+v2.4 - v2.11. The CPU engines ignore it.
