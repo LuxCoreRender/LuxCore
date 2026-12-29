@@ -19,6 +19,7 @@ import logging
 import sys
 import runpy
 from pathlib import Path
+from string import Template
 
 from .constants import PARAMS
 from .utils import logger, pack, fail, Colors, get_dep_version, run_module
@@ -273,10 +274,19 @@ def make_wheel(args):
 
         # Finally, execute hook if exists
         if PARAMS.WHEEL_HOOK:
-            logger.info("Executing hook: %s", PARAMS.WHEEL_HOOK)
+            # Substitute token(s)
+            wheel_path = '\"' + str(args.wheel.absolute()) + '\"'
+            python_path= '\"' + str(Path(shutil.which("python"))) + '\"'
+            expanded_hook = Template(PARAMS.WHEEL_HOOK).substitute(
+                WHEEL=wheel_path,
+                PYTHON=python_path,
+            )
+            logger.debug("Executing hook: %s", expanded_hook)
             try:
                 result = subprocess.check_output(
-                    shlex.split(PARAMS.WHEEL_HOOK), text=True
+                    shlex.split(expanded_hook),
+                    text=True,
+                    cwd=os.getcwd()
                 )
             except subprocess.CalledProcessError as err:
                 fail(err)
