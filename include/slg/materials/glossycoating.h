@@ -51,10 +51,10 @@ public:
 	virtual bool IsEmissive() const {
 		return (Material::IsEmissive() || matBase->IsEmissive());
 	}
-	virtual bool IsEmissionLightSource() const {
+	virtual bool IsEmissionSourceless() const {
 		// The emission of this material, if any, replaces the one of the base
-		return isEmissionLightSource &&
-				(Material::IsEmissive() || !matBase->IsEmissionWithoutLight());
+		return isEmissionSourceless ||
+				(!Material::IsEmissive() && matBase->IsEmissionWithoutLight());
 	}
 
 	virtual bool IsDelta() const {
