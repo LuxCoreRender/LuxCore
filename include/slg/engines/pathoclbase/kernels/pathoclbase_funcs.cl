@@ -267,6 +267,35 @@ OPENCL_FORCE_INLINE void DirectHitFiniteLight(__constant const Film* restrict fi
 	}
 }
 
+OPENCL_FORCE_INLINE void DirectHitMaterialEmission(__constant const Film* restrict film,
+		__global EyePathInfo *pathInfo,
+		__global const Spectrum* restrict pathThroughput,
+		__global const BSDF *bsdf,
+		__global SampleResult *sampleResult
+		MATERIALS_PARAM_DECL) {
+	// Emission of a material without light sources: there is no direct light
+	// sampling for it so the weight is always 1
+	const uint matIndex = bsdf->materialIndex;
+	__global const Material* restrict mat = &mats[matIndex];
+
+	// Check if the emission is visible according the settings
+	if ((pathInfo->depth.depth > 0) && !(pathInfo->lastBSDFEvent & mat->visibility))
+		return;
+
+	// Same emission cone check of TriangleLight_GetRadiance()
+	const float cosOutLight = dot(VLOAD3F(&bsdf->hitPoint.shadeN.x), VLOAD3F(&bsdf->hitPoint.fixedDir.x));
+	if (cosOutLight < mat->emittedCosThetaMax + DEFAULT_COS_EPSILON_STATIC)
+		return;
+
+	// Note: there is no mesh area here, power normalization uses 1
+	const float3 emittedRadiance = Material_GetEmittedRadiance(matIndex,
+			&bsdf->hitPoint, 1.f
+			MATERIALS_PARAM);
+	if (!Spectrum_IsBlack(emittedRadiance))
+		SampleResult_AddEmission(film, sampleResult, mat->lightID,
+				VLOAD3F(pathThroughput->c), emittedRadiance);
+}
+
 OPENCL_FORCE_INLINE float RussianRouletteProb(const float importanceCap, const float3 color) {
 	return clamp(Spectrum_Filter(color), importanceCap, 1.f);
 }

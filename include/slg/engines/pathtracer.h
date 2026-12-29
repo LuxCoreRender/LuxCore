@@ -195,6 +195,9 @@ private:
 			const luxrays::Spectrum &pathThrouput, const luxrays::Ray &ray,
 			const float distance, const BSDF &bsdf,
 			SampleResult *sampleResult) const;
+	void DirectHitMaterialEmission(const EyePathInfo &pathInfo,
+		const luxrays::Spectrum &pathThroughput, const BSDF &bsdf,
+		SampleResult *sampleResult) const;
 	void DirectHitInfiniteLight(SceneConstRef scene, const EyePathInfo &pathInfo,
 			const luxrays::Spectrum &pathThrouput, const luxrays::Ray &ray,
 			const BSDF *bsdf, SampleResult *sampleResult) const;

@@ -235,6 +235,11 @@ void BiDirVMCPURenderThread::RenderFuncVM(std::stop_token stop_token) {
 				// Check if it is a light source
 				if (eyeVertex.bsdf.IsLightSource())
 					DirectHitLight(true, eyeVertex, eyeSampleResult);
+				else if (eyeVertex.bsdf.IsEmissionWithoutLight()) {
+					// No light path can start from it so the MIS weight is 1
+					eyeSampleResult.radiance[eyeVertex.bsdf.GetLightID()] +=
+							eyeVertex.throughput * eyeVertex.bsdf.GetMaterialEmittedRadiance();
+				}
 
 				// Note: pass-through check is done inside Scene::Intersect()
 

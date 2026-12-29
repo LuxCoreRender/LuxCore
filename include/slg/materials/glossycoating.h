@@ -48,8 +48,13 @@ public:
 	virtual MaterialType GetType() const { return GLOSSYCOATING; }
 	virtual BSDFEvent GetEventTypes() const { return (GLOSSY | REFLECT | matBase->GetEventTypes()); };
 
-	virtual bool IsLightSource() const {
-		return (Material::IsLightSource() || matBase->IsLightSource());
+	virtual bool IsEmissive() const {
+		return (Material::IsEmissive() || matBase->IsEmissive());
+	}
+	virtual bool IsEmissionSourceless() const {
+		// The emission of this material, if any, replaces the one of the base
+		return isEmissionSourceless ||
+				(!Material::IsEmissive() && matBase->IsEmissionWithoutLight());
 	}
 
 	virtual bool IsDelta() const {

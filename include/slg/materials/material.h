@@ -95,7 +95,23 @@ public:
 	virtual BSDFEvent GetEventTypes() const = 0;
 
 	virtual bool IsLightSource() const {
-		return static_cast<bool>(emittedTex);
+		return IsEmissive() && !IsEmissionSourceless();
+	}
+	// True if the material, or one of the materials it is made of, emits light
+	virtual bool IsEmissive() const { return static_cast<bool>(emittedTex); }
+
+	// Emission without light sources (emission.sourceless = 1): no
+	// TriangleLight is created for the mesh triangles. The emission is only
+	// added when an eye path hits the surface (weight 1, no direct light
+	// sampling, no light tracing). Useful for meshes with millions of small
+	// emitting triangles (e.g. 3D Gaussian splats).
+	//
+	// A material made of other materials (mix, twosided, glossycoating) has no
+	// light sources as soon as one of its emitting materials has none.
+	void SetEmissionSourceless(const bool v) { isEmissionSourceless = v; }
+	virtual bool IsEmissionSourceless() const { return isEmissionSourceless; }
+	bool IsEmissionWithoutLight() const {
+		return IsEmissive() && IsEmissionSourceless();
 	}
 
 	void SetPhotonGIEnabled(const bool v) { isPhotonGIEnabled = v; }
@@ -285,7 +301,7 @@ protected:
 
 	bool isVisibleIndirectDiffuse, isVisibleIndirectGlossy, isVisibleIndirectSpecular,
 		usePrimitiveArea, isShadowCatcher, isShadowCatcherOnlyInfiniteLights, isPhotonGIEnabled,
-		isHoldout;
+		isHoldout, isEmissionSourceless;
 };
 
 //------------------------------------------------------------------------------

@@ -47,8 +47,14 @@ BSDFEvent MixMaterial::GetEventTypesImpl() const {
 	return (matA->GetEventTypes() | matB->GetEventTypes());
 }
 
-bool MixMaterial::IsLightSourceImpl() const {
-	return (Material::IsLightSource() || matA->IsLightSource() || matB->IsLightSource());
+bool MixMaterial::IsEmissiveImpl() const {
+	return (Material::IsEmissive() || matA->IsEmissive() || matB->IsEmissive());
+}
+
+bool MixMaterial::IsSubEmissionSourcelessImpl() const {
+	// The emission of this material, if any, replaces the one of the others
+	return !Material::IsEmissive() &&
+			(matA->IsEmissionWithoutLight() || matB->IsEmissionWithoutLight());
 }
 
 bool MixMaterial::IsDeltaImpl() const {
@@ -72,7 +78,8 @@ void MixMaterial::Preprocess() {
 			glossiness = 0.f;
 	}
 
-	isLightSource = IsLightSourceImpl();
+	isEmissive = IsEmissiveImpl();
+	isSubEmissionSourceless = IsSubEmissionSourcelessImpl();
 	isDelta = IsDeltaImpl();
 }
 
@@ -156,9 +163,9 @@ Spectrum MixMaterial::GetEmittedRadiance(const HitPoint &hitPoint, const float o
 		const float weight2 = Clamp(mixFactor->GetFloatValue(hitPoint), 0.f, 1.f);
 		const float weight1 = 1.f - weight2;
 
-		if (matA->IsLightSource() && (weight1 > 0.f))
+		if (matA->IsEmissive() && (weight1 > 0.f))
 			result += weight1 * matA->GetEmittedRadiance(hitPoint, oneOverPrimitiveArea);
-		if (matB->IsLightSource() && (weight2 > 0.f))
+		if (matB->IsEmissive() && (weight2 > 0.f))
 			result += weight2 * matB->GetEmittedRadiance(hitPoint, oneOverPrimitiveArea);
 
 		return result;

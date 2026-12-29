@@ -38,8 +38,14 @@ BSDFEvent TwoSidedMaterial::GetEventTypesImpl() const {
 	return (frontMat->GetEventTypes() | backMat->GetEventTypes());
 }
 
-bool TwoSidedMaterial::IsLightSourceImpl() const {
-	return (Material::IsLightSource() || frontMat->IsLightSource() || backMat->IsLightSource());
+bool TwoSidedMaterial::IsEmissiveImpl() const {
+	return (Material::IsEmissive() || frontMat->IsEmissive() || backMat->IsEmissive());
+}
+
+bool TwoSidedMaterial::IsSubEmissionSourcelessImpl() const {
+	// The emission of this material, if any, replaces the one of the others
+	return !Material::IsEmissive() &&
+			(frontMat->IsEmissionWithoutLight() || backMat->IsEmissionWithoutLight());
 }
 
 bool TwoSidedMaterial::IsDeltaImpl() const {
@@ -63,7 +69,8 @@ void TwoSidedMaterial::Preprocess() {
 			glossiness = 0.f;
 	}
 
-	isLightSource = IsLightSourceImpl();
+	isEmissive = IsEmissiveImpl();
+	isSubEmissionSourceless = IsSubEmissionSourcelessImpl();
 	isDelta = IsDeltaImpl();
 }
 

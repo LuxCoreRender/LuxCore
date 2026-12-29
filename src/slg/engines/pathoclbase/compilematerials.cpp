@@ -635,6 +635,7 @@ void CompiledScene::CompileMaterials() {
 		mat->isShadowCatcherOnlyInfiniteLights = m.IsShadowCatcherOnlyInfiniteLights();
 		mat->isPhotonGIEnabled = m.IsPhotonGIEnabled();
 		mat->isHoldout = m.IsHoldout();
+		mat->isEmissionWithoutLight = m.IsEmissionWithoutLight();
 
 		// Bake Material::GetEventTypes() and Material::IsDelta()
 		mat->eventTypes = m.GetEventTypes();

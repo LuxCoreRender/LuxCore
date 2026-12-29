@@ -38,7 +38,10 @@ public:
 	virtual MaterialType GetType() const { return TWOSIDED; }
 	virtual BSDFEvent GetEventTypes() const { return eventTypes; };
 
-	virtual bool IsLightSource() const { return isLightSource; }
+	virtual bool IsEmissive() const { return isEmissive; }
+	virtual bool IsEmissionSourceless() const {
+		return isEmissionSourceless || isSubEmissionSourceless;
+	}
 	virtual bool IsDelta() const { return isDelta; }
 
 	virtual luxrays::Spectrum GetPassThroughTransparency(const HitPoint  &hitPoint,
@@ -88,7 +91,8 @@ protected:
 private:
 	// Used by Preprocess()
 	BSDFEvent GetEventTypesImpl() const;
-	bool IsLightSourceImpl() const;
+	bool IsEmissiveImpl() const;
+	bool IsSubEmissionSourcelessImpl() const;
 	bool IsDeltaImpl() const;
 
 	void Preprocess();
@@ -98,7 +102,7 @@ private:
 
 	// Cached values for performance with very large material node trees
 	BSDFEvent eventTypes;
-	bool isLightSource, isDelta;
+	bool isEmissive, isSubEmissionSourceless, isDelta;
 
 };
 
