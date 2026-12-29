@@ -42,10 +42,10 @@ bool TwoSidedMaterial::IsEmissiveImpl() const {
 	return (Material::IsEmissive() || frontMat->IsEmissive() || backMat->IsEmissive());
 }
 
-bool TwoSidedMaterial::IsSubEmissionLightSourceImpl() const {
+bool TwoSidedMaterial::IsSubEmissionSourcelessImpl() const {
 	// The emission of this material, if any, replaces the one of the others
-	return Material::IsEmissive() ||
-			!(frontMat->IsEmissionWithoutLight() || backMat->IsEmissionWithoutLight());
+	return !Material::IsEmissive() &&
+			(frontMat->IsEmissionWithoutLight() || backMat->IsEmissionWithoutLight());
 }
 
 bool TwoSidedMaterial::IsDeltaImpl() const {
@@ -70,7 +70,7 @@ void TwoSidedMaterial::Preprocess() {
 	}
 
 	isEmissive = IsEmissiveImpl();
-	isSubEmissionLightSource = IsSubEmissionLightSourceImpl();
+	isSubEmissionSourceless = IsSubEmissionSourcelessImpl();
 	isDelta = IsDeltaImpl();
 }
 

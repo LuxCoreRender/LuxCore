@@ -39,8 +39,8 @@ public:
 	virtual BSDFEvent GetEventTypes() const { return eventTypes; };
 
 	virtual bool IsEmissive() const { return isEmissive; }
-	virtual bool IsEmissionLightSource() const {
-		return isEmissionLightSource && isSubEmissionLightSource;
+	virtual bool IsEmissionSourceless() const {
+		return isEmissionSourceless || isSubEmissionSourceless;
 	}
 	virtual bool IsDelta() const { return isDelta; }
 
@@ -92,7 +92,7 @@ private:
 	// Used by Preprocess()
 	BSDFEvent GetEventTypesImpl() const;
 	bool IsEmissiveImpl() const;
-	bool IsSubEmissionLightSourceImpl() const;
+	bool IsSubEmissionSourcelessImpl() const;
 	bool IsDeltaImpl() const;
 
 	void Preprocess();
@@ -102,7 +102,7 @@ private:
 
 	// Cached values for performance with very large material node trees
 	BSDFEvent eventTypes;
-	bool isEmissive, isSubEmissionLightSource, isDelta;
+	bool isEmissive, isSubEmissionSourceless, isDelta;
 
 };
 

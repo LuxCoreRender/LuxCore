@@ -51,10 +51,10 @@ bool MixMaterial::IsEmissiveImpl() const {
 	return (Material::IsEmissive() || matA->IsEmissive() || matB->IsEmissive());
 }
 
-bool MixMaterial::IsSubEmissionLightSourceImpl() const {
+bool MixMaterial::IsSubEmissionSourcelessImpl() const {
 	// The emission of this material, if any, replaces the one of the others
-	return Material::IsEmissive() ||
-			!(matA->IsEmissionWithoutLight() || matB->IsEmissionWithoutLight());
+	return !Material::IsEmissive() &&
+			(matA->IsEmissionWithoutLight() || matB->IsEmissionWithoutLight());
 }
 
 bool MixMaterial::IsDeltaImpl() const {
@@ -79,7 +79,7 @@ void MixMaterial::Preprocess() {
 	}
 
 	isEmissive = IsEmissiveImpl();
-	isSubEmissionLightSource = IsSubEmissionLightSourceImpl();
+	isSubEmissionSourceless = IsSubEmissionSourcelessImpl();
 	isDelta = IsDeltaImpl();
 }
 
