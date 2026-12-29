@@ -737,37 +737,37 @@ void PathTracer::ConnectToEye(IntersectionDeviceRef device,
 	if (bsdf.IsCameraInvisible() || bsdf.IsHoldout() || bsdf.IsDelta())
 		return;
 
-	// Test if the point-camera connection is valid
 	float filmX, filmY;
 	bool sampleSuccess;
 	Ray eyeRay;
+
 	Vector eyeDir;
 	float eyeDistance = 0;
 	Point lensPoint = pathInfo.lensPoint;
     if (scene.GetCamera().GetType() == Camera::ORTHOGRAPHIC){
-		// Orthographic camera needs to be handled separately,
-		// lensPoint can not be used as a target here
+		// Orthographic camera need to be handled separately,
+		// lensPoint can not be pre-calculated in this case
 		Point p = bsdf.hitPoint.p;
 		eyeDir = scene.GetCamera().GetDir();
 		// calculate distance from vertex to camera plane
 		const float D = -eyeDir.x*lensPoint.x - eyeDir.y*lensPoint.y - eyeDir.z*lensPoint.z;
 		eyeDistance = eyeDir.x*p.x + eyeDir.y*p.y + eyeDir.z*p.z + D;
 		eyeDistance = fabsf(eyeDistance);
+
 		eyeRay = Ray(bsdf.hitPoint.p, eyeDir,
 			0.f,
 			eyeDistance,
 			time);
-		// Do not clamp the ray here because of the check inside ProjectToImage
 		sampleSuccess = scene.GetCamera().ProjectToImage(&eyeRay, &filmX, &filmY);
 	} else {
 		eyeDir = Vector(bsdf.hitPoint.p - lensPoint);
 		eyeDistance = eyeDir.Length();
 		eyeDir /= eyeDistance;
+
 		eyeRay = Ray(lensPoint, eyeDir,
 			0.f,
 			eyeDistance,
 			time);
-		// Do not clamp the ray here because of the check inside GetSamplePosition
 		sampleSuccess = scene.GetCamera().GetSamplePosition(&eyeRay, &filmX, &filmY);
 	}
 
@@ -805,28 +805,31 @@ void PathTracer::ConnectToEye(IntersectionDeviceRef device,
 	if (shadowIntersection)
 		return;
 
-	float fluxToRadianceFactor;
-	scene.GetCamera().GetPDF(eyeRay, eyeDistance, filmX, filmY, nullptr, &fluxToRadianceFactor);
+				float fluxToRadianceFactor;
+				scene.GetCamera().GetPDF(eyeRay, eyeDistance, filmX, filmY, nullptr, &fluxToRadianceFactor);
 
-	SampleResult &sampleResult = AddLightSampleResult(sampleResults, film);
-	sampleResult.filmX = filmX;
-	sampleResult.filmY = filmY;
+				SampleResult &sampleResult = AddLightSampleResult(sampleResults, film);
+				sampleResult.filmX = filmX;
+				sampleResult.filmY = filmY;
 
-	sampleResult.pixelX = Floor2UInt(filmX);
-	sampleResult.pixelY = Floor2UInt(filmY);
+				sampleResult.pixelX = Floor2UInt(filmX);
+				sampleResult.pixelY = Floor2UInt(filmY);
 
 #if !defined(NDEBUG)
-	const u_int *subRegion = film.GetSubRegion();
+				const u_int *subRegion = film.GetSubRegion();
 #endif
-	assert (sampleResult.pixelX >= subRegion[0]);
-	assert (sampleResult.pixelX <= subRegion[1]);
-	assert (sampleResult.pixelY >= subRegion[2]);
-	assert (sampleResult.pixelY <= subRegion[3]);
+				assert (sampleResult.pixelX >= subRegion[0]);
+				assert (sampleResult.pixelX <= subRegion[1]);
+				assert (sampleResult.pixelY >= subRegion[2]);
+				assert (sampleResult.pixelY <= subRegion[3]);
 
-	sampleResult.isCaustic = pathInfo.IsCausticPath(event, bsdf.GetGlossiness(), hybridBackForwardGlossinessThreshold);
+				sampleResult.isCaustic = pathInfo.IsCausticPath(event, bsdf.GetGlossiness(), hybridBackForwardGlossinessThreshold);
 
-	// Add radiance from the light source
-	sampleResult.radiance[light.GetID()] = connectionThroughput * flux * fluxToRadianceFactor * bsdfEval;
+				// Add radiance from the light source
+				sampleResult.radiance[light.GetID()] = connectionThroughput * flux * fluxToRadianceFactor * bsdfEval;
+			}
+		}
+	}
 }
 
 //------------------------------------------------------------------------------
