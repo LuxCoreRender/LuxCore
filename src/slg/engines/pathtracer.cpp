@@ -771,32 +771,39 @@ void PathTracer::ConnectToEye(IntersectionDeviceRef device,
 		sampleSuccess = scene.GetCamera().GetSamplePosition(&eyeRay, &filmX, &filmY);
 	}
 
-	if (sampleSuccess) {
-		BSDFEvent event;
-		const Spectrum bsdfEval = bsdf.Evaluate(-eyeDir, &event);
+	if (!sampleSuccess)
+		return;
 
-		if (!bsdfEval.Black()) {
-			// I have to flip the direction of the traced ray because
-			// the information inside PathVolumeInfo are about the path from
-			// the light toward the camera (i.e. ray.o would be in the wrong
-			// place).
-			Ray traceRay(bsdf.GetRayOrigin(-eyeRay.d), -eyeRay.d,
-					eyeDistance - eyeRay.maxt,
-					eyeDistance - eyeRay.mint,
-					time);
-			traceRay.UpdateMinMaxWithEpsilon();
-			RayHit traceRayHit;
+	// Test if the bsdf evaluates to black
+	BSDFEvent event;
+	const Spectrum bsdfEval = bsdf.Evaluate(-eyeDir, &event);
 
-			BSDF bsdfConn;
-			Spectrum connectionThroughput;
-			// Create a new PathVolumeInfo for the path to the light source
-			PathVolumeInfo volInfo = pathInfo.volume;
-			if (!scene.Intersect(
-					luxrays::make_observer<IntersectionDevice>(device),
-					LIGHT_RAY | CAMERA_RAY,
-					&volInfo, u0, &traceRay, &traceRayHit, &bsdfConn,
-					&connectionThroughput)) {
-				// Nothing was hit, the light path vertex is visible
+	if (bsdfEval.Black())
+		return;
+
+	// Trace a shadow ray
+	scene.GetCamera().ClampRay(&eyeRay); // Clamp the ray here (see comment above)
+	// I have to flip the direction of the traced ray because
+	// the information inside PathVolumeInfo are about the path from
+	// the light toward the camera (i.e. ray.o would be in the wrong
+	// place).
+	Ray traceRay(bsdf.GetRayOrigin(-eyeRay.d), -eyeRay.d,
+			eyeDistance - eyeRay.maxt,
+			eyeDistance - eyeRay.mint,
+			time);
+	traceRay.UpdateMinMaxWithEpsilon();
+
+	RayHit traceRayHit;
+	BSDF bsdfConn;
+	Spectrum connectionThroughput;
+	PathVolumeInfo volInfo = pathInfo.volume; // I need to use a copy here
+	const bool shadowIntersection = scene.Intersect(
+			luxrays::make_observer<IntersectionDevice>(device),
+			LIGHT_RAY | CAMERA_RAY, &volInfo, u0, &traceRay, &traceRayHit, &bsdfConn,
+			&connectionThroughput);
+
+	if (shadowIntersection)
+		return;
 
 				float fluxToRadianceFactor;
 				scene.GetCamera().GetPDF(eyeRay, eyeDistance, filmX, filmY, nullptr, &fluxToRadianceFactor);
