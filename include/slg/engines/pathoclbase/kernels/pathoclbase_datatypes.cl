@@ -98,6 +98,10 @@ typedef struct {
 			photonGICausticCacheUsed, photonGIShowIndirectPathMixUsed,
 			// The shadow transparency lag used by Scene_Intersect()
 			throughShadowTransparency;
+
+	// The ray to continue when the path goes through a shadow transparency
+	Point throughShadowRayOrig;
+	float throughShadowHitT;
 } GPUTaskState;
 
 typedef enum {

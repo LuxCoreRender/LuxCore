@@ -19,3 +19,20 @@ The option is for the whole scene. To add a new mirrored object to an old scene,
 apply the scale in the 3D software first (Blender: Ctrl+A > Scale) and check the
 normals. The object has no negative scale any more, and it renders in the same way
 with the option on or off.
+
+## scene.compatibility.legacyshadowtransparency
+
+Default: `false`.
+
+In LuxCore v2.4 - v2.11 the light behind a material with `transparency.shadow` was
+wrong in the path tracing engines (PATHCPU, PATHOCL and the tile and real time
+versions):
+
+- some light was added twice, and the second time without the absorption of the
+  volumes. For example, the reflection of a lamp behind coloured glass or liquid
+  was too bright;
+- on the GPU, a part of the light was lost in other cases, for example with light
+  tracing (`path.hybridbackforward.enable`).
+
+Set the property to `true` to render an old scene as in LuxCore v2.4 - v2.11, on
+CPU and GPU. Set it before the rendering starts.

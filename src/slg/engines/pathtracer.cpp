@@ -228,7 +228,7 @@ PathTracer::DirectLightResult PathTracer::DirectLightSampling(
 							const bool misEnabled = !sampleResult->lastPathVertex &&
 								(light->IsEnvironmental() || light->IsIntersectable()) &&
 								CheckDirectHitVisibilityFlags(*light, directLightDepthInfo, event) &&
-								!shadowBsdf.hitPoint.throughShadowTransparency;
+								(!scene.IsLegacyShadowTransparency() || !shadowBsdf.hitPoint.throughShadowTransparency);
 
 							const float weight = misEnabled ? PowerHeuristic(directLightSamplingPdfW, bsdfPdfW) : 1.f;
 							const Spectrum incomingRadiance = bsdfEval * (weight * factor) * connectionThroughput * lightRadiance;
@@ -422,13 +422,18 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 	sampleResult.shadingNormal = Normal();
 	Spectrum pathThroughput(eyeTroughput);
 	BSDF bsdf;
+	float passThrough = 0.f;
+	bool throughShadowTransparency = false;
 	for (;;) {
 		sampleResult.firstPathVertex = (pathInfo.depth.depth == 0);
 		const u_int sampleOffset = eyeSampleBootSize + pathInfo.depth.depth * eyeSampleStepSize;
 
 		RayHit eyeRayHit;
 		Spectrum connectionThroughput;
-		const float passThrough = sampler.GetSample(sampleOffset);
+		// The path depth (and so the sample) is still the same after a shadow
+		// transparency: I need a new pseudo-random number
+		passThrough = throughShadowTransparency ?
+			TauswortheRandomGenerator(passThrough).floatValue() : sampler.GetSample(sampleOffset);
 		const bool hit = scene.Intersect(
 				IntersectionDevicePtr(&device),
 				EYE_RAY | (sampleResult.firstPathVertex ? CAMERA_RAY : INDIRECT_RAY),
@@ -493,7 +498,14 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 			sampleResult.uv = bsdf.hitPoint.GetUV(0);
 			sampleResult.isHoldout = bsdf.IsHoldout();
 		}
-		sampleResult.lastPathVertex = pathInfo.depth.IsLastPathVertex(maxPathDepth, bsdf.GetEventTypes());
+
+		// Check if the path has to go straight on, like a shadow ray
+		throughShadowTransparency = !scene.IsLegacyShadowTransparency() &&
+				!sampleResult.firstPathVertex && !pathInfo.IsSpecularPath() &&
+				!bsdf.GetPassThroughShadowTransparency().Black();
+
+		sampleResult.lastPathVertex = !throughShadowTransparency &&
+				pathInfo.depth.IsLastPathVertex(maxPathDepth, bsdf.GetEventTypes());
 
 		//----------------------------------------------------------------------
 		// Check if it is a baked material
@@ -615,6 +627,28 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 		// Build the next vertex path ray
 		//------------------------------------------------------------------
 
+		throughShadowTransparency = throughShadowTransparency &&
+				!(bsdf.IsShadowCatcher() && (directLightResult != SHADOWED));
+		if (throughShadowTransparency) {
+			// Continue the same ray, as Scene::Intersect() does for the shadow
+			// rays. The last path vertex doesn't change so the MIS between BSDF
+			// sampling and direct light sampling is still right.
+			const Spectrum &shadowTransparency = bsdf.GetPassThroughShadowTransparency();
+			pathThroughput *= shadowTransparency;
+			sampleResult.irradiancePathThroughput *= shadowTransparency;
+
+			pathInfo.volume.Update(bsdf.GetEventTypes(), bsdf);
+
+			eyeRay.mint = eyeRayHit.t + MachineEpsilon::E(eyeRayHit.t);
+			eyeRay.maxt = numeric_limits<float>::infinity();
+
+			// A safety check in case of not enough numerical precision
+			if (eyeRay.mint == eyeRayHit.t)
+				break;
+
+			continue;
+		}
+
 		Vector sampledDir;
 		float cosSampledDir;
 		Spectrum bsdfSample;
@@ -628,6 +662,7 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 				sampleResult.alpha = 0.f;
 			}
 		} else {
+			// Only for scene.compatibility.legacyshadowtransparency
 			const Spectrum &shadowTransparency = bsdf.GetPassThroughShadowTransparency();
 			if (!sampleResult.firstPathVertex && !shadowTransparency.Black() && !pathInfo.IsSpecularPath()) {
 				sampledDir = -bsdf.hitPoint.fixedDir;

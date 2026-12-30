@@ -107,6 +107,8 @@ PropertiesUPtr Scene::ToProperties(const bool useRealFileName) const {
 	// Write the compatibility options
 	if (legacyNegativeScale)
 		props->Set(Property("scene.compatibility.legacynegativescale")(true));
+	if (legacyShadowTransparency)
+		props->Set(Property("scene.compatibility.legacyshadowtransparency")(true));
 
 	// Write the camera information
 	if (camera)
@@ -633,6 +635,9 @@ void Scene::Parse(PropertiesRPtr props) {
 			throw runtime_error("scene.compatibility.legacynegativescale must be set before defining the meshes");
 		legacyNegativeScale = v;
 	}
+
+	if (props->IsDefined("scene.compatibility.legacyshadowtransparency"))
+		legacyShadowTransparency = props->Get("scene.compatibility.legacyshadowtransparency").Get<bool>();
 
 	//--------------------------------------------------------------------------
 	// Read all textures
