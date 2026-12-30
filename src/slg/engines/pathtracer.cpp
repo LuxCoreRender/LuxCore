@@ -431,9 +431,12 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 		RayHit eyeRayHit;
 		Spectrum connectionThroughput;
 		// The path depth (and so the sample) is still the same after a shadow
-		// transparency: I need a new pseudo-random number
+		// transparency: I need a new pseudo-random number.
+		// Note: the + .5 is there to not have the same sequence used by
+		// Scene::Intersect()
 		passThrough = throughShadowTransparency ?
-			TauswortheRandomGenerator(passThrough).floatValue() : sampler.GetSample(sampleOffset);
+			TauswortheRandomGenerator((passThrough < .5f) ? (passThrough + .5f) : (passThrough - .5f)).floatValue() :
+			sampler.GetSample(sampleOffset);
 		const bool hit = scene.Intersect(
 				IntersectionDevicePtr(&device),
 				EYE_RAY | (sampleResult.firstPathVertex ? CAMERA_RAY : INDIRECT_RAY),
@@ -687,6 +690,11 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 			sampleResult.firstPathVertexEvent = bsdfEvent;
 
 		pathInfo.AddVertex(bsdf, bsdfEvent, bsdfPdfW, hybridBackForwardGlossinessThreshold);
+
+		// Required by a shadow catcher with a shadow transparency: lastPathVertex
+		// is false for it. It is the same check done by PATHOCL.
+		if (pathInfo.depth.depth >= maxPathDepth.depth)
+			break;
 
 		// Russian Roulette
 		float rrProb = 1.f;
