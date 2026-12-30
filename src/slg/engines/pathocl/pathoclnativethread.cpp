@@ -182,8 +182,14 @@ void PathOCLNativeRenderThread::RenderThreadImpl(std::stop_token stop_token) {
 #endif
 
 		// Check halt conditions
-		if (haltCycle.Check(engine->GetFilm(), eyeSampler.get(), engine->eyeSamplerSharedData))
+		if (engine->renderOCLThreads.empty()) {
+			if (haltCycle.Check(engine->GetFilm(), eyeSampler.get(), engine->eyeSamplerSharedData))
+				break;
+		} else if (engine->GetFilm().GetConvergence() == 1.f) {
+			// The GPUs have rendered every pixel: don't let them wait until the CPU
+			// alone has completed its cycle (minutes with a large film)
 			break;
+		}
                 if (stop_token.stop_requested())
                         break;
 

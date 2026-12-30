@@ -187,14 +187,21 @@ protected:
 
 class BucketCycleHalt {
 public:
-	// Returns true when the render thread should stop
+	// Returns true when the render thread should stop.
+	// eyeSampleCount is the thread's count of traced eye (image) samples; pass
+	// -1 when unknown. A thread that has not traced any eye sample since the
+	// halt was first detected is not dealing image buckets, so there is no
+	// bucket cycle of its to finish and it stops immediately (this is what
+	// happens to PATHOCL native threads doing light tracing while the eye
+	// sampler runs on a GPU: the host-side counter they watch never moves).
 	bool Check(Film &film, const Sampler *eyeSampler,
-		const SamplerSharedDataSPtr &sharedData);
+		const SamplerSharedDataSPtr &sharedData, double eyeSampleCount = -1.0);
 
 private:
 	bool pending = false;
 	u_int pass = 0;
 	u_int bucketCount = 0;
+	double eyeSamplesAtPending = -1.0;
 };
 
 }
