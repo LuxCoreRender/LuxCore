@@ -3,6 +3,11 @@
 The `scene.compatibility.*` properties keep the look of old scenes. All of them
 are off by default. They must be set before the meshes are defined.
 
+These options bring back old bugs, not old features. They all work in the same way:
+`false` renders with the fix, `true` renders with the old bug, as in the earlier
+versions. Use them only to render old scenes. They are deprecated and will be
+removed in a future version of LuxCore.
+
 ## scene.compatibility.legacynegativescale
 
 Default: `false`.

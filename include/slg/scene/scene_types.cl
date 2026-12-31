@@ -39,7 +39,6 @@ typedef int SceneRayType;
 
 typedef struct {
 	unsigned int defaultVolumeIndex;
-	// Only for scene.compatibility.legacyshadowtransparency
 	int legacyShadowTransparency;
 } Scene;
 

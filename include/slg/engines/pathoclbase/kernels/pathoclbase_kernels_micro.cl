@@ -802,6 +802,8 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 
 	const bool isShadowCatcher = BSDF_IsShadowCatcher(bsdf MATERIALS_PARAM) &&
 			(tasksDirectLight[gid].directLightResult != SHADOWED);
+	const float3 shadowTransparency = BSDF_GetPassThroughShadowTransparency(bsdf
+			MATERIALS_PARAM);
 
 	if (!isShadowCatcher && IsThroughShadowTransparency(sampleResult, pathInfo, bsdf
 			MATERIALS_PARAM)) {
@@ -810,8 +812,6 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 		// sampling and direct light sampling is still right.
 		//
 		// Note: taskState->seedPassThroughEvent goes on with its sequence
-		const float3 shadowTransparency = BSDF_GetPassThroughShadowTransparency(bsdf
-				MATERIALS_PARAM);
 		VSTORE3F(shadowTransparency * VLOAD3F(taskState->throughput.c), taskState->throughput.c);
 		VSTORE3F(shadowTransparency * VLOAD3F(sampleResult->irradiancePathThroughput.c),
 				sampleResult->irradiancePathThroughput.c);
@@ -849,10 +849,10 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 			sampleResult->alpha = 0.f;
 		}
 	} else {
-		// Only for scene.compatibility.legacyshadowtransparency
-		const float3 shadowTransparency = BSDF_GetPassThroughShadowTransparency(bsdf
-				MATERIALS_PARAM);
 		if (!sampleResult->firstPathVertex && !Spectrum_IsBlack(shadowTransparency) && !pathInfo->isNearlyS) {
+			// This branch is only reachable when
+			// scene.compatibility.legacyshadowtransparency == true. Otherwise, the
+			// path has already gone straight on above.
 			sampledDir = -VLOAD3F(&bsdf->hitPoint.fixedDir.x);
 			bsdfSample = shadowTransparency;
 			bsdfPdfW = pathInfo->lastBSDFPdfW;

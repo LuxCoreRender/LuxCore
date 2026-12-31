@@ -503,9 +503,10 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 		}
 
 		// Check if the path has to go straight on, like a shadow ray
+		const Spectrum &shadowTransparency = bsdf.GetPassThroughShadowTransparency();
 		throughShadowTransparency = !scene.IsLegacyShadowTransparency() &&
 				!sampleResult.firstPathVertex && !pathInfo.IsSpecularPath() &&
-				!bsdf.GetPassThroughShadowTransparency().Black();
+				!shadowTransparency.Black();
 
 		sampleResult.lastPathVertex = !throughShadowTransparency &&
 				pathInfo.depth.IsLastPathVertex(maxPathDepth, bsdf.GetEventTypes());
@@ -636,7 +637,6 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 			// Continue the same ray, as Scene::Intersect() does for the shadow
 			// rays. The last path vertex doesn't change so the MIS between BSDF
 			// sampling and direct light sampling is still right.
-			const Spectrum &shadowTransparency = bsdf.GetPassThroughShadowTransparency();
 			pathThroughput *= shadowTransparency;
 			sampleResult.irradiancePathThroughput *= shadowTransparency;
 
@@ -665,9 +665,10 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 				sampleResult.alpha = 0.f;
 			}
 		} else {
-			// Only for scene.compatibility.legacyshadowtransparency
-			const Spectrum &shadowTransparency = bsdf.GetPassThroughShadowTransparency();
 			if (!sampleResult.firstPathVertex && !shadowTransparency.Black() && !pathInfo.IsSpecularPath()) {
+				// This branch is only reachable when
+				// scene.compatibility.legacyshadowtransparency == true. Otherwise, the
+				// path has already gone straight on above.
 				sampledDir = -bsdf.hitPoint.fixedDir;
 				bsdfSample = shadowTransparency;
 				bsdfPdfW = pathInfo.lastBSDFPdfW;
