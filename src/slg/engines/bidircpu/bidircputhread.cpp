@@ -387,6 +387,8 @@ void BiDirCPURenderThread::ConnectToEye(const float time,
 			sampleSuccess = scene.GetCamera().GetSamplePosition(&eyeRay, &filmX, &filmY);
 		}
 		if (sampleSuccess) {
+			// Trace a shadow ray
+			scene.GetCamera().ClampRay(&eyeRay); // Clamp the ray here (see comment above)
 			// I have to flip the direction of the traced ray because
 			// the information inside PathVolumeInfo are about the path from
 			// the light toward the camera (i.e. ray.o would be in the wrong
@@ -395,6 +397,7 @@ void BiDirCPURenderThread::ConnectToEye(const float time,
 					eyeDistance - eyeRay.maxt,
 					eyeDistance - eyeRay.mint,
 					time);
+			traceRay.UpdateMinMaxWithEpsilon();
 			RayHit traceRayHit;
 
 			BSDF bsdfConn;
