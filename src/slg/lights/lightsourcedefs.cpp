@@ -16,7 +16,10 @@
  * limitations under the License.                                          *
  ***************************************************************************/
 
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -29,6 +32,43 @@
 using namespace std;
 using namespace luxrays;
 using namespace slg;
+
+//------------------------------------------------------------------------------
+// Mesh light parts
+//
+// An exporter can split one mesh in several submeshes of the same Shape (e.g.
+// at UV seams and sharp edges) and define one scene object for each of them.
+// They are still one light: emission.power has to be distributed over the area
+// of all the parts, otherwise each part emits the full power.
+//------------------------------------------------------------------------------
+
+namespace {
+
+const string &GetBaseShapeName(const ExtMesh &mesh) {
+	switch (mesh.GetType()) {
+		case TYPE_EXT_TRIANGLE_INSTANCE:
+			return static_cast<const ExtTriangleMesh &>(
+				static_cast<const ExtInstanceTriangleMesh &>(mesh).GetTriangleMesh()).GetShapeName();
+		case TYPE_EXT_TRIANGLE_MOTION:
+			return static_cast<const ExtTriangleMesh &>(
+				static_cast<const ExtMotionTriangleMesh &>(mesh).GetTriangleMesh()).GetShapeName();
+		default:
+			return mesh.GetShapeName();
+	}
+}
+
+// Parts of the same light have the same Shape, material and transformation.
+// The transformation tells the instances of a Shape apart.
+string GetMeshLightKey(const string &shapeName, const Material &mat, const Matrix4x4 &m) {
+	const Material *matPtr = &mat;
+
+	string key(shapeName);
+	key.append(reinterpret_cast<const char *>(&matPtr), sizeof(matPtr));
+	key.append(reinterpret_cast<const char *>(m.m), sizeof(m.m));
+	return key;
+}
+
+}
 
 //------------------------------------------------------------------------------
 // LightSourceDefinitions
@@ -328,6 +368,45 @@ void LightSourceDefinitions::Preprocess(SceneConstRef scene, const bool useRTMod
 
 //	const double end3 = WallClockTime();
 //	SLG_LOG("Light step #3 preprocessing time: " << (end3 - end2) << "secs");
+
+	// Distribute emission.power over all the parts of a mesh light
+
+	struct MeshLight {
+		float area = 0.f;
+		std::vector<u_int> parts;
+	};
+	std::unordered_map<string, MeshLight> meshLights;
+	for (u_int meshIndex = 0; meshIndex < meshCount; ++meshIndex) {
+		auto& so = scene.GetObjects().GetSceneObject(meshIndex);
+		auto& mat = so.GetMaterial();
+		if (!mat.IsLightSource())
+			continue;
+
+		auto& mesh = so.GetExtMesh();
+		const string &shapeName = GetBaseShapeName(mesh);
+		if (shapeName.empty())
+			continue;
+
+		const Transform localToWorld = mesh.GetLocal2World(0.f);
+		MeshLight &meshLight = meshLights[GetMeshLightKey(shapeName, mat, localToWorld.m)];
+		meshLight.area += mesh.GetMeshArea(localToWorld);
+		meshLight.parts.push_back(meshIndex);
+	}
+
+	// Set also for the lights with a single part: they could have had more
+	// parts before a scene edit
+	std::vector<float> meshLightAreas(meshCount, 0.f);
+	for (const auto &[key, meshLight] : meshLights) {
+		for (const u_int meshIndex : meshLight.parts)
+			meshLightAreas[meshIndex] = meshLight.area;
+	}
+	if (!meshLights.empty()) {
+		for (TriangleLight &tl : intersectableLightSources) {
+			const float area = meshLightAreas[tl.meshIndex];
+			if (area > 0.f)
+				tl.SetMeshArea(area);
+		}
+	}
 
 	// I need to check all volume definitions for radiance group usage too
 	for (u_int i = 0; i < scene.GetMaterials().GetSize(); ++i) {

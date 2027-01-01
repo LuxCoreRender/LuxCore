@@ -31,6 +31,8 @@ void Scene::UpdateObjectTransformation(const string &objName, const Transform &t
 
 	auto& obj = objDefs.GetSceneObject(objName);
 	auto& mesh = obj.GetExtMesh();
+	// The Shape transformed with the object (plain triangle meshes only)
+	const Shape *transformedShape = nullptr;
 
 	try {
 		auto& instanceMesh = dynamic_cast<ExtInstanceTriangleMesh&>(mesh);
@@ -40,18 +42,34 @@ void Scene::UpdateObjectTransformation(const string &objName, const Transform &t
 		// Plain triangle mesh: transform through its Shape (the Shape owns
 		// the vertex buffer and propagates to the submeshes' normals)
 		const string shapeName = mesh.GetShapeName().empty() ? mesh.GetName() : mesh.GetShapeName();
-		shapeDefs.GetShape(shapeName).ApplyTransform(trans);
+		auto& shape = shapeDefs.GetShape(shapeName);
+		shape.ApplyTransform(trans);
+		transformedShape = &shape;
 		editActions.AddAction(GEOMETRY_EDIT);
 	}
 
-	// Check if it is a light source
-	if (obj.GetMaterial().IsLightSource()) {
+	auto updateLights = [&](const SceneObject &o) {
+		if (!o.GetMaterial().IsLightSource())
+			return;
+
 		// Have to update all light sources using this mesh
-		const string prefix = Scene::EncodeTriangleLightNamePrefix(obj.GetName());
-		for (u_int i = 0; i < mesh.GetTotalTriangleCount(); ++i)
+		const string prefix = Scene::EncodeTriangleLightNamePrefix(o.GetName());
+		for (u_int i = 0; i < o.GetExtMesh().GetTotalTriangleCount(); ++i)
 			lightDefs.GetLightSource(prefix + ToString(i)).Preprocess();
 
 		editActions.AddActions(LIGHTS_EDIT | LIGHT_TYPES_EDIT);
+	};
+
+	updateLights(obj);
+
+	// The other submeshes of the Shape have been transformed too
+	if (transformedShape && (transformedShape->GetSubmeshCount() > 1)) {
+		for (u_int i = 0; i < objDefs.GetSize(); ++i) {
+			auto& o = objDefs.GetSceneObject(i);
+			auto *m = dynamic_cast<const ExtTriangleMesh *>(&o.GetExtMesh());
+			if (m && (&o != &obj) && transformedShape->HasSubmesh(*m))
+				updateLights(o);
+		}
 	}
 }
 
