@@ -567,7 +567,7 @@ void PathTracer::RenderEyePath(IntersectionDeviceRef device,
 						}
 					}
 
-					if (photonGICache->IsIndirectEnabled() && photonGICacheEnabledOnLastHit &&
+					if (photonGICache->IsIndirectUsable() && photonGICacheEnabledOnLastHit &&
 							(eyeRayHit.t > photonGICache->GetIndirectUsageThreshold(pathInfo.lastBSDFEvent,
 								pathInfo.lastGlossiness,
 								// I hope to not introduce strange sample correlations
