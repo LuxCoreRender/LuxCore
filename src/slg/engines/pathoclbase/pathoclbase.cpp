@@ -183,6 +183,7 @@ PathOCLBaseRenderEngine::~PathOCLBaseRenderEngine() {
 void PathOCLBaseRenderEngine::InitGPUTaskConfiguration() {
 	// Scene configuration
 	taskConfig.scene.defaultVolumeIndex = compiledScene->defaultWorldVolumeIndex;
+	taskConfig.scene.legacyShadowTransparency = renderConfig.GetScene().IsLegacyShadowTransparency();
 
 	// Sampler configuration
 	taskConfig.sampler = *oclSampler;
