@@ -24,6 +24,7 @@
 #include "luxrays/utils/thread.h"
 #include <functional>
 #include <memory>
+#include <unordered_set>
 #if !defined(LUXRAYS_DISABLE_OPENCL)
 #include "luxrays/devices/ocldevice.h"
 #include "luxrays/devices/cudadevice.h"
@@ -105,12 +106,22 @@ OCLRenderEngine::OCLRenderEngine(RenderConfigRef rcfg,
 	size_t memNeed = filmPixels * (4 * sizeof(float) + sizeof(Ray) + sizeof(RayHit));
 	size_t largestBuffer = filmPixels * 4 * sizeof(float);
 
+	// Instances share the vertices and the triangles of their base mesh: count
+	// each base mesh only once.
 	size_t totalVerts = 0, totalTris = 0;
-	auto &meshes = renderConfig.GetScene().GetExtMeshes();
+	std::unordered_set<const ExtMesh *> countedMeshes;
+	const auto &meshes = renderConfig.GetScene().GetExtMeshes();
 	for (u_int m = 0; m < meshes.GetSize(); ++m) {
-		auto &mesh = meshes.GetExtMesh(m);
-		totalVerts += mesh.GetTotalVertexCount();
-		totalTris += mesh.GetTotalTriangleCount();
+		const ExtMesh *mesh = &meshes.GetExtMesh(m);
+		if (mesh->GetType() == TYPE_EXT_TRIANGLE_INSTANCE)
+			mesh = &static_cast<const ExtInstanceTriangleMesh *>(mesh)->GetExtTriangleMesh();
+		else if (mesh->GetType() == TYPE_EXT_TRIANGLE_MOTION)
+			mesh = &static_cast<const ExtMotionTriangleMesh *>(mesh)->GetExtTriangleMesh();
+
+		if (countedMeshes.insert(mesh).second) {
+			totalVerts += mesh->GetTotalVertexCount();
+			totalTris += mesh->GetTotalTriangleCount();
+		}
 	}
 	const size_t vertsBytes = totalVerts * sizeof(Point);
 	const size_t trisBytes = totalTris * sizeof(Triangle);

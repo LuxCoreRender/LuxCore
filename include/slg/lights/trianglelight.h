@@ -43,6 +43,12 @@ public:
 
 	float GetTriangleArea() const { return triangleArea; }
 	float GetMeshArea() const { return meshArea; }
+	// Used by LightSourceDefinitions::Preprocess(): the area of all the parts
+	// of the same mesh light (see there)
+	void SetMeshArea(const float area) {
+		meshArea = area;
+		invMeshArea = 1.f / area;
+	}
 
 	virtual float GetArea() const { return triangleArea; }
 	virtual float GetPower(SceneConstRef scene) const;

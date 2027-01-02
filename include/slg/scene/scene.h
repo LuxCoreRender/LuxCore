@@ -367,6 +367,8 @@ public:
 	bool IsLegacyNegativeScale() const { return legacyNegativeScale; }
 	// scene.compatibility.legacyglossycoating (used by the GPU engines only)
 	bool IsLegacyGlossyCoating() const { return legacyGlossyCoating; }
+	// scene.compatibility.legacyshadowtransparency (used by the path tracer)
+	bool IsLegacyShadowTransparency() const { return legacyShadowTransparency; }
 
 	void moveToTrash(luxrays::NamedObjectUPtr&&);
 	void emptyTrash();
@@ -426,6 +428,7 @@ protected:
 	bool enableParsePrint;
 	bool legacyNegativeScale = false;
 	bool legacyGlossyCoating = false;
+	bool legacyShadowTransparency = false;
 	friend class boost::serialization::access;
 
 private:

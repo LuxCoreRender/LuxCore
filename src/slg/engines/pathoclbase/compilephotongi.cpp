@@ -80,7 +80,9 @@ void CompiledScene::CompilePhotonGI() {
 	// Indirect cache
 	//--------------------------------------------------------------------------
 
-	if (photonGICache->IsIndirectEnabled()) {
+	// An empty indirect cache must not be used: the kernel would terminate
+	// paths at the cache threshold without adding any radiance
+	if (photonGICache->IsIndirectUsable()) {
 		SLG_LOG("Compile PhotonGI indirect cache");
 		compiledPathTracer.pgic.indirectEnabled = true;
 

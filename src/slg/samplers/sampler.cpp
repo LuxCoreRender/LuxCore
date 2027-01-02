@@ -47,7 +47,7 @@ std::unique_ptr<SamplerSharedData> SamplerSharedData::FromProperties(
 //------------------------------------------------------------------------------
 
 bool BucketCycleHalt::Check(Film &film, const Sampler *eyeSampler,
-		const SamplerSharedDataSPtr &sharedData) {
+		const SamplerSharedDataSPtr &sharedData, double eyeSampleCount) {
 	if (film.GetConvergence() != 1.f)
 		return false;
 
@@ -61,9 +61,15 @@ bool BucketCycleHalt::Check(Film &film, const Sampler *eyeSampler,
 	if (!pending) {
 		bucketCount = bc;
 		pass = sharedData->GetPassCount(bucketCount);
+		eyeSamplesAtPending = eyeSampleCount;
 		pending = true;
 		return false;
 	}
+	// This thread has not dealt any image bucket since the halt was first
+	// detected: the watched counter cannot advance because of this thread,
+	// so there is no bucket cycle of its to finish -> stop now
+	if (eyeSampleCount >= 0.0 && eyeSampleCount == eyeSamplesAtPending)
+		return true;
 	return sharedData->GetPassCount(bucketCount) > pass;
 }
 

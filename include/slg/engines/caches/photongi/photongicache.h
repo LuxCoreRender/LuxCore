@@ -273,6 +273,8 @@ public:
 	PhotonGIDebugType GetDebugType() const { return params.debugType; }
 
 	bool IsIndirectEnabled() const { return params.indirect.enabled; }
+	// True only when the indirect cache is enabled and has data to look up
+	bool IsIndirectUsable() const { return params.indirect.enabled && radiancePhotonsBVH; }
 	bool IsCausticEnabled() const { return params.caustic.enabled; }
 	bool IsPhotonGIEnabled(const BSDF &bsdf) const;
 	float GetIndirectUsageThreshold(const BSDFEvent lastBSDFEvent,

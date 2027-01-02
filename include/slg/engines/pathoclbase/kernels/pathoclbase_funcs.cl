@@ -172,6 +172,16 @@ OPENCL_FORCE_INLINE bool CheckDirectHitVisibilityFlags(__global const LightSourc
 	return false;
 }
 
+// Check if the path has to go straight on, like a shadow ray
+OPENCL_FORCE_INLINE bool IsThroughShadowTransparency(
+		__global const SampleResult *sampleResult, __global const EyePathInfo *pathInfo,
+		__global const BSDF *bsdf
+		MATERIALS_PARAM_DECL) {
+	return !scene->legacyShadowTransparency &&
+			!sampleResult->firstPathVertex && !pathInfo->isNearlyS &&
+			!Spectrum_IsBlack(BSDF_GetPassThroughShadowTransparency(bsdf MATERIALS_PARAM));
+}
+
 OPENCL_FORCE_INLINE void DirectHitInfiniteLight(__constant const Film* restrict film,
 		__global EyePathInfo *pathInfo, __global const Spectrum* restrict pathThroughput,
 		const __global Ray *ray, __global const BSDF *bsdf, __global SampleResult *sampleResult

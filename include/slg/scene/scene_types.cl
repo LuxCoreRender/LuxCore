@@ -39,6 +39,7 @@ typedef int SceneRayType;
 
 typedef struct {
 	unsigned int defaultVolumeIndex;
+	int legacyShadowTransparency;
 } Scene;
 
 #if defined(SLG_OPENCL_KERNEL)

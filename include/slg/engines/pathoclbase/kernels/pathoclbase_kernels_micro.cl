@@ -110,7 +110,16 @@ __kernel void AdvancePaths_MK_RT_NEXT_VERTEX(
 			const BSDFEvent eventTypes = BSDF_GetEventTypes(&taskState->bsdf
 					MATERIALS_PARAM);
 
-			sampleResult->lastPathVertex = PathDepthInfo_IsLastPathVertex(&pathInfo->depth, 
+			const bool goStraightOn = IsThroughShadowTransparency(sampleResult,
+					pathInfo, &taskState->bsdf MATERIALS_PARAM);
+			if (goStraightOn) {
+				// Direct light sampling overwrites rays[gid] and rayHits[gid]
+				taskState->throughShadowRayOrig = rays[gid].o;
+				taskState->throughShadowHitT = rayHits[gid].t;
+			}
+
+			sampleResult->lastPathVertex = !goStraightOn &&
+				PathDepthInfo_IsLastPathVertex(&pathInfo->depth, 
 					&taskConfig->pathTracer.maxPathDepth, eventTypes);
 
 			taskState->state = MK_HIT_OBJECT;
@@ -791,6 +800,38 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 	// End of variables setup
 	//--------------------------------------------------------------------------
 
+	const bool isShadowCatcher = BSDF_IsShadowCatcher(bsdf MATERIALS_PARAM) &&
+			(tasksDirectLight[gid].directLightResult != SHADOWED);
+	const float3 shadowTransparency = BSDF_GetPassThroughShadowTransparency(bsdf
+			MATERIALS_PARAM);
+
+	if (!isShadowCatcher && IsThroughShadowTransparency(sampleResult, pathInfo, bsdf
+			MATERIALS_PARAM)) {
+		// Continue the same ray, as Scene_Intersect() does for the shadow
+		// rays. The last path vertex doesn't change so the MIS between BSDF
+		// sampling and direct light sampling is still right.
+		//
+		// Note: taskState->seedPassThroughEvent goes on with its sequence
+		VSTORE3F(shadowTransparency * VLOAD3F(taskState->throughput.c), taskState->throughput.c);
+		VSTORE3F(shadowTransparency * VLOAD3F(sampleResult->irradiancePathThroughput.c),
+				sampleResult->irradiancePathThroughput.c);
+
+		const BSDFEvent eventTypes = BSDF_GetEventTypes(bsdf MATERIALS_PARAM);
+		PathVolumeInfo_Update(&pathInfo->volume, eventTypes, bsdf MATERIALS_PARAM);
+
+		const float hitT = taskState->throughShadowHitT;
+		Ray_Init2(ray, VLOAD3F(&taskState->throughShadowRayOrig.x),
+				-VLOAD3F(&bsdf->hitPoint.fixedDir.x), ray->time);
+		ray->mint = hitT + MachineEpsilon_E(hitT);
+
+		// A safety check in case of not enough numerical precision
+		taskState->state = (ray->mint == hitT) ? MK_SPLAT_SAMPLE : MK_RT_NEXT_VERTEX;
+
+		// Save the seed
+		task->seed = seedValue;
+		return;
+	}
+
 	// Sample the BSDF
 	float3 sampledDir;
 	float3 bsdfSample;
@@ -798,7 +839,7 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 	float bsdfPdfW;
 	BSDFEvent bsdfEvent;
 
-	if (BSDF_IsShadowCatcher(bsdf MATERIALS_PARAM) && (tasksDirectLight[gid].directLightResult != SHADOWED)) {
+	if (isShadowCatcher) {
 		bsdfSample = BSDF_ShadowCatcherSample(bsdf,
 				&sampledDir, &bsdfPdfW, &cosSampledDir, &bsdfEvent
 				MATERIALS_PARAM);
@@ -808,9 +849,10 @@ __kernel void AdvancePaths_MK_GENERATE_NEXT_VERTEX_RAY(
 			sampleResult->alpha = 0.f;
 		}
 	} else {
-		const float3 shadowTransparency = BSDF_GetPassThroughShadowTransparency(bsdf
-				MATERIALS_PARAM);
 		if (!sampleResult->firstPathVertex && !Spectrum_IsBlack(shadowTransparency) && !pathInfo->isNearlyS) {
+			// This branch is only reachable when
+			// scene.compatibility.legacyshadowtransparency == true. Otherwise, the
+			// path has already gone straight on above.
 			sampledDir = -VLOAD3F(&bsdf->hitPoint.fixedDir.x);
 			bsdfSample = shadowTransparency;
 			bsdfPdfW = pathInfo->lastBSDFPdfW;
