@@ -356,6 +356,43 @@ py::array_t<T> wrap_owned_buf(Buf &&buf, ScalableVector<py::ssize_t> shape) {
 	return py::array_t<T>(shape, strides, data, cap);
 }
 
+// Local vertices of a submesh: used[local] is the welded point of a local
+// vertex, local_idx[corner] is the local vertex of a triangle corner.
+// An island can meet itself along a seam (e.g. the UV seam of a cylinder, or a
+// sharp edge that ends inside a surface): the same welded point then has more
+// than one UV/normal signature. Each signature needs its own local vertex,
+// otherwise the last one written would overwrite the others.
+void build_local_corners(const ScalableVector<int64_t> &gw,
+		const ScalableVector<int64_t> &g_loops, const ScalableVector<float> &sig,
+		const size_t K, ScalableVector<int64_t> &used, ScalableVector<int64_t> &local_idx) {
+	used.assign(gw.begin(), gw.end());
+	std::sort(used.begin(), used.end());
+	used.erase(std::unique(used.begin(), used.end()), used.end());
+
+	const size_t n_points = used.size();
+	const size_t n_corners = gw.size();
+	local_idx.resize(n_corners);
+	// First loop of each local vertex, next local vertex of the same point
+	ScalableVector<int64_t> first_loop(n_points, -1), next(n_points, -1);
+	for (size_t i = 0; i < n_corners; ++i) {
+		const float *s = &sig[g_loops[i] * K];
+		int64_t l = std::lower_bound(used.begin(), used.begin() + n_points, gw[i]) - used.begin();
+		while (first_loop[l] >= 0 &&
+				std::memcmp(&sig[first_loop[l] * K], s, K * sizeof(float)) != 0) {
+			if (next[l] < 0) {
+				next[l] = (int64_t)used.size();
+				used.push_back(gw[i]);
+				first_loop.push_back(-1);
+				next.push_back(-1);
+			}
+			l = next[l];
+		}
+		if (first_loop[l] < 0)
+			first_loop[l] = g_loops[i];
+		local_idx[i] = l;
+	}
+}
+
 }  // namespace
 
 py::tuple compute_submeshes_c(
@@ -885,21 +922,17 @@ py::tuple compute_submeshes_c(
 						// only its referenced points. vertex_indices[local] is the welded
 						// (global) point index; triangles and all attribute arrays are
 						// indexed locally (0..n_used-1 == countVertices).
-						ScalableVector<int64_t> used(gw.begin(), gw.end());
-						std::sort(used.begin(), used.end());
-						used.erase(std::unique(used.begin(), used.end()), used.end());
+						ScalableVector<int64_t> used, local_idx;
+						build_local_corners(gw, g_loops, sig, K, used, local_idx);
 						const size_t n_used = used.size();
 						sm.n_points = n_used;
 						sm.vertex_indices.resize(n_used);
 						for (size_t i = 0; i < n_used; ++i)
 							sm.vertex_indices[i] = (uint32_t)used[i];
-						ScalableVector<int64_t> local_idx(g_n * 3);
 						sm.triangles.resize(g_n * 3);
-						for (size_t i = 0; i < g_n * 3; ++i) {
-							local_idx[i] = std::lower_bound(used.begin(), used.end(), gw[i]) - used.begin();
+						for (size_t i = 0; i < g_n * 3; ++i)
 							sm.triangles[i] = (uint32_t)local_idx[i];
-						}
-						// every used row is written (used is the unique set of gw), so the
+						// every used row is written (each row comes from a corner), so the
 						// compact arrays are fully initialized -- no sentinel rows
 						auto submesh_attr = [&](const float *loop_data, size_t k) -> AttrRef {
 							AttrRef ref;
@@ -948,14 +981,10 @@ py::tuple compute_submeshes_c(
 						}
 					} else {
 						// compact: unique used welded points, local remap
-						ScalableVector<int64_t> used(gw.begin(), gw.end());
-						std::sort(used.begin(), used.end());
-						used.erase(std::unique(used.begin(), used.end()), used.end());
+						ScalableVector<int64_t> used, local_idx;
+						build_local_corners(gw, g_loops, sig, K, used, local_idx);
 						const size_t n_used = used.size();
 						sm.n_points = n_used;
-						ScalableVector<int64_t> local_idx(g_n * 3);
-						for (size_t i = 0; i < g_n * 3; ++i)
-							local_idx[i] = std::lower_bound(used.begin(), used.end(), gw[i]) - used.begin();
 						sm.triangles.resize(g_n * 3);
 						for (size_t i = 0; i < g_n * 3; ++i)
 							sm.triangles[i] = (uint32_t)local_idx[i];
