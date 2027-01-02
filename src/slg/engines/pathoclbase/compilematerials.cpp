@@ -915,6 +915,7 @@ void CompiledScene::CompileMaterials() {
 				auto indexTex = gcm.GetIndex();
 				mat->glossycoating.indexTexIndex = scene.GetTextures().GetTextureIndex(indexTex);
 				mat->glossycoating.multibounce = gcm.IsMultibounce() ? 1 : 0;
+				mat->glossycoating.legacy = scene.IsLegacyGlossyCoating() ? 1 : 0;
 				break;
 			}
 			case DISNEY: {

@@ -107,6 +107,8 @@ PropertiesUPtr Scene::ToProperties(const bool useRealFileName) const {
 	// Write the compatibility options
 	if (legacyNegativeScale)
 		props->Set(Property("scene.compatibility.legacynegativescale")(true));
+	if (legacyGlossyCoating)
+		props->Set(Property("scene.compatibility.legacyglossycoating")(true));
 	if (legacyShadowTransparency)
 		props->Set(Property("scene.compatibility.legacyshadowtransparency")(true));
 
@@ -636,6 +638,13 @@ void Scene::Parse(PropertiesRPtr props) {
 		legacyNegativeScale = v;
 	}
 
+	if (props->IsDefined("scene.compatibility.legacyglossycoating")) {
+		const bool v = props->Get("scene.compatibility.legacyglossycoating").Get<bool>();
+		if (v != legacyGlossyCoating) {
+			legacyGlossyCoating = v;
+			editActions.AddAction(MATERIALS_EDIT);
+		}
+	}
 	if (props->IsDefined("scene.compatibility.legacyshadowtransparency"))
 		legacyShadowTransparency = props->Get("scene.compatibility.legacyshadowtransparency").Get<bool>();
 
