@@ -138,7 +138,7 @@ A special thanks goes to:
 - [Daniel "ZanQdo" Salazar](http://www.3developer.com) for Sala scene and Michael "neo2068" Klemm for SLG2 adaptation;
 - [Mourelas Konstantinos "Moure"](http://moure-portfolio.blogspot.com) for Room Scene;
 - Diego Nehab for PLY reading/writing library;
-- [HDR Labs sIBL archive](http://www.hdrlabs.com/sibl/archive.html) and
+- HDR Labs sIBL archive and
   [SHT Lab](http://shtlab.blogspot.com/2009/08/hdri-panoramic-skies-for-free.html) for HDR maps;
 - [Chronosphere](http://chronosphere.home.comcast.net/~chronosphere/radiosity.htm) for Cornell Blender scene;
 - [libPNG](http://www.libpng.org) authors;
